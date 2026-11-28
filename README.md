@@ -292,6 +292,8 @@ tools/              make-icon.ps1, check-designs.mjs (design + contrast check),
                     preview/ (mock bridge, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres
 docs/screenshots/   images used in this README
+docs/brand/         logo, glyph, lockup and the social preview image
+.github/            CI and release workflows, bug report form, pull request template
 build.ps1           release build → dist\Moggtify.exe
 ```
 
