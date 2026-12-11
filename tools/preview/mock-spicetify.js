@@ -100,7 +100,25 @@
       let embedded = null;
       M.page.mount(host, { portals: true, embed: (e) => {
         if (embedded) { if (embedded._cleanup) embedded._cleanup(); embedded.remove(); embedded = null; }
-        if (e && e.node) { try { embedded = e.component(); e.node.append(embedded); } catch (err) { e.onError && e.onError(err); } }
+        if (e && e.node) {
+          try {
+            embedded = e.component();
+            e.node.append(embedded);
+            // React handles a portal's events at the portal's node only:
+            // a click on the category bar counts only when the bar is inside it.
+            const node = e.node;
+            const onClick = (ev) => {
+              const item = ev.target.closest && ev.target.closest(".marketplace-tabBar-headerItem");
+              if (!item) return;
+              ev.preventDefault();
+              document.querySelectorAll(".marketplace-tabBar-headerItemLink").forEach((a) => a.classList.toggle("marketplace-tabBar-active", a.parentNode === item));
+              const h = embedded.querySelector("h1"); if (h) h.textContent = "Marketplace · " + item.textContent;
+            };
+            node.addEventListener("click", onClick);
+            const prev = embedded._cleanup;
+            embedded._cleanup = () => { node.removeEventListener("click", onClick); if (prev) prev(); };
+          } catch (err) { e.onError && e.onError(err); }
+        }
       } });
     } else if (p !== "/") document.title = "navigated " + p;
   }

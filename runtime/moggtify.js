@@ -1512,14 +1512,15 @@
         group("Apps in your top bar", apps));
       // The Marketplace puts its category bar (Extensions, Themes, …) into
       // Spotify's top bar. Here that would sit on top of our header, so we
-      // take it into the tab while the Marketplace is embedded.
-      const tabs = el("div", { class: "mogg-market-tabs" });
-      const node = el("div", { class: "mogg-market" }, loading, tabs, slot, builtIn);
+      // take it into the tab while the Marketplace is embedded. It has to go
+      // inside the slot: React handles the clicks of a portal at the portal's
+      // node, so anywhere else the bar would show but not react.
+      const node = el("div", { class: "mogg-market" }, loading, slot, builtIn);
       let alive = true;
       const adopt = () => {
         if (!alive) return;
         document.querySelectorAll(".marketplace-tabBar").forEach((bar) => {
-          if (!tabs.contains(bar) && !slot.contains(bar)) tabs.append(bar);
+          if (bar.parentNode !== slot) slot.prepend(bar);
         });
       };
       const topBar = document.querySelector(".main-topBar-topbarContentWrapper") || document.querySelector(".main-topBar-container");
@@ -1546,7 +1547,7 @@
         alive = false;
         watch.disconnect();
         try { host.embed(null); } catch (_) {}
-        tabs.querySelectorAll(".marketplace-tabBar").forEach((bar) => bar.remove());
+        slot.querySelectorAll(":scope > .marketplace-tabBar").forEach((bar) => bar.remove());
       } };
     }
     return { node: classic() };
@@ -2590,14 +2591,13 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 /* ---- marketplace tab ---- */
 .mogg-market{min-height:60vh}
 .mogg-market-slot{margin:0 -8px}
-.mogg-market-tabs:empty{display:none}
-.mogg-market-tabs{margin:0 0 4px}
-.mogg-market-tabs .marketplace-tabBar-nav{-webkit-app-region:no-drag;pointer-events:auto}
-.mogg-market-tabs .marketplace-tabBar-header{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
-.mogg-market-tabs .marketplace-tabBar-headerItemLink{text-decoration:none!important;margin:0;padding:8px 16px;border-radius:999px;font-size:14px;font-weight:700;color:var(--mh-text);background:rgba(var(--mh-rgb),.07);transition:background .15s ease}
-.mogg-market-tabs .marketplace-tabBar-headerItemLink:hover{background:rgba(var(--mh-rgb),.14)}
-.mogg-market-tabs .marketplace-tabBar-active{background:var(--mh-text);color:var(--mh-base)}
-.mogg-market-tabs .marketplace-tabBar-active:hover{background:var(--mh-text)}
+.mogg-market-slot>.marketplace-tabBar{margin:0 8px 4px;width:auto}
+.mogg-market-slot>.marketplace-tabBar-nav{-webkit-app-region:no-drag;pointer-events:auto}
+.mogg-market-slot>.marketplace-tabBar .marketplace-tabBar-header{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
+.mogg-market-slot>.marketplace-tabBar .marketplace-tabBar-headerItemLink{text-decoration:none!important;margin:0;padding:8px 16px;border-radius:999px;font-size:14px;font-weight:700;color:var(--mh-text);background:rgba(var(--mh-rgb),.07);transition:background .15s ease}
+.mogg-market-slot>.marketplace-tabBar .marketplace-tabBar-headerItemLink:hover{background:rgba(var(--mh-rgb),.14)}
+.mogg-market-slot>.marketplace-tabBar .marketplace-tabBar-active{background:var(--mh-text);color:var(--mh-base)}
+.mogg-market-slot>.marketplace-tabBar .marketplace-tabBar-active:hover{background:var(--mh-text)}
 .mogg-market-slot .contentSpacing{padding-left:8px!important;padding-right:8px!important}
 .mogg-market-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:240px;font-size:14px;font-weight:700;color:var(--mh-sub)}
 .mogg-market-loading i{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(var(--mh-rgb),.2);border-top-color:var(--mh-accent);animation:mogg-spin .8s linear infinite}
