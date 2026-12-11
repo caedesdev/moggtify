@@ -130,6 +130,48 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			go b.up.check(true)
 		}
 		b.reply(w, err)
+	case "/v1/config":
+		// A loaded config switches the bundled extensions and apps. They
+		// take effect with the next full apply: right away when Spotify
+		// restarts through /v1/restart, otherwise once Spotify is closed.
+		if !post {
+			break
+		}
+		var body struct {
+			Extensions *[]string `json:"extensions"`
+			Apps       *[]string `json:"apps"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		var changed bool
+		err := withEngineLock(5*time.Second, func() error {
+			cfg := loadConfig()
+			if changed = applyConfigItems(&cfg, body.Extensions, body.Apps); !changed {
+				return nil
+			}
+			cfg.PendingApply = true
+			return saveConfig(cfg)
+		})
+		b.replyWith(w, err, map[string]any{"changed": changed})
+	case "/v1/config/save":
+		if !post {
+			break
+		}
+		var body struct {
+			Name   string          `json:"name"`
+			Config json.RawMessage `json:"config"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, maxConfigSize+4<<10)).Decode(&body) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		path, err := exportConfigFile(body.Name, body.Config)
+		if err == nil {
+			revealFile(path)
+		}
+		b.replyWith(w, err, map[string]any{"path": path})
 	case "/v1/restart":
 		if !post {
 			break
@@ -148,9 +190,14 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (b *bridge) reply(w http.ResponseWriter, err error) {
+func (b *bridge) reply(w http.ResponseWriter, err error) { b.replyWith(w, err, nil) }
+
+func (b *bridge) replyWith(w http.ResponseWriter, err error, extra map[string]any) {
 	st := b.up.status()
 	out := map[string]any{"ok": err == nil, "status": st}
+	for k, v := range extra {
+		out[k] = v
+	}
 	if err != nil {
 		out["error"] = err.Error()
 	}

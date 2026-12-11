@@ -2,6 +2,13 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.3.0
+
+- New Config tab in the Hub: export your setup as a JSON file and import it again.
+- Import or export everything, or only designs, extras, or extensions & apps.
+- Drop a config file anywhere on the tab, or paste a code with Ctrl+V.
+- See what changes before anything is imported. Private data is never exported.
+
 ## 1.2.0
 
 - Moggtify now updates itself: automatically, after asking, or not at all.

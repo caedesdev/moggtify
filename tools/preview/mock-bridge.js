@@ -9,7 +9,7 @@
  *   hold  = <stepId>             → the running operation stops at this step (to capture "running")
  *   fail  = <stepId>             → the running operation fails at this step
  *   speed = <ms per step>        → default 450
- *   release = <version>          → mogg_check_update reports this newer release (e.g. 1.3.0)
+ *   release = <version>          → mogg_check_update reports this newer release (e.g. 1.4.0)
  *   umode = auto | notify | off  → update mode in the state (default auto)
  */
 (function () {
@@ -53,11 +53,11 @@
     { id: "handover", label: "Install and restart Moggtify" },
   ];
 
-  const details = { detect: "Spotify 1.3.10.2586", engine: "v2.46.7", market: "latest", download: "v" + (q.get("release") || "1.3.0"), verify: "SHA-256 ok" };
+  const details = { detect: "Spotify 1.3.10.2586", engine: "v2.46.7", market: "latest", download: "v" + (q.get("release") || "1.4.0"), verify: "SHA-256 ok" };
 
   function makeState() {
     const s = {
-      version: "1.2.0",
+      version: "1.3.0",
       updateMode: q.get("umode") || "auto",
       mode: q.get("mode") || "",
       spotify: { found: true, store: false, dir: "", exe: "", version: "1.3.10.2586", running: true, status: "clean" },

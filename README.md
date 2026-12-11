@@ -89,6 +89,7 @@ After Install, Spotify restarts with Moggtify. In the top bar, right next to the
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
 - **Marketplace.** Every extension and app Moggtify set up, where to find it, and a shortcut into the Marketplace for more.
+- **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
 <p align="center">
@@ -302,6 +303,7 @@ engine.go           downloads and drives Spicetify, installs the Marketplace, pa
 catalog.go          the curated extensions and apps, builds the moggtify.js bundle
 updater.go          finds, downloads, verifies and installs new Moggtify releases
 bridge.go           token-protected 127.0.0.1 API that Spotify uses for update status
+sharing.go          config export/import: switches extensions and apps, saves files to Downloads
 spotify.go          finds Spotify, reads its patch status, closes and starts it
 setup.go            self-install, shortcuts, Installed apps entry, autostart, uninstall
 watcher.go          the update helper: re-applies after Spotify updates, runs the updater

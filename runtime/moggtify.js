@@ -185,6 +185,9 @@
     broom: P('<path d="M14.5 3.5 20.5 9.5M12 6l6 6M10.5 7.5l6 6-3.5 7-9.5-9.5z"/><path d="m7 15 2 2"/>'),
     update: P('<path d="M12 4v10.5M7.5 10l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>', 'stroke-width="2.1"'),
     refresh: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>', 'stroke-width="2.1"'),
+    config: P('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="11" r="2.2"/><path d="M5.8 16.2c.6-1.5 1.8-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 10h3.5M14.5 13.5h2.5"/>'),
+    download: P('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>'),
+    upload: P('<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M5 19h14"/>'),
     rocket: P('<path d="M12.5 15.5 8.5 11.5c1.6-4.3 4.7-7.2 10-7.5-.3 5.3-3.2 8.4-7.5 10z"/><path d="M9.5 12.5 6 12l2.5-3.5h3M11.5 14.5l.5 3.5 3.5-2.5v-3"/><path d="M6.5 15.5c-1.5.5-2 2-2 4 2 0 3.5-.5 4-2"/>'),
   };
   // 16px mark for Spotify's profile menu (only used while the Moggtify page
@@ -1900,15 +1903,340 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Configs – the whole setup as one JSON file or a short code          */
+  /* ------------------------------------------------------------------ */
+  // A config is plain data: designs, extras, extensions, apps and the
+  // update mode. Loading one only ever applies whitelisted, validated
+  // values, so a config from someone else can't smuggle anything in.
+
+  const Config = {
+    MARK: "config",
+    CODE: "moggconfig:",
+    catalog() {
+      const c = CFG.catalog || {};
+      const list = (a) => (Array.isArray(a) ? a.filter((x) => x && typeof x.id === "string") : []);
+      return { extensions: list(c.extensions), apps: list(c.apps) };
+    },
+    extraIds() {
+      const ids = EXTRAS.map((m) => m.id).filter(Boolean);
+      for (const id of registry.keys()) if (!ids.includes(id)) ids.push(id);
+      return ids;
+    },
+    activeIds(list) { return (Array.isArray(list) ? list : []).map((x) => x && x.id).filter((id) => typeof id === "string" && id !== PAGE.slice(1)); },
+    build(name, part) {
+      const want = (k) => !part || part === "all" || part === k;
+      const extras = {};
+      for (const id of this.extraIds()) extras[id] = isEnabled(id);
+      const p = {
+        moggtify: this.MARK, v: 1,
+        name: cleanName(name, "My Moggtify"),
+        created: new Date().toISOString(),
+        app: VERSION,
+        design: state.design,
+        accent: Color.valid(state.accent) ? state.accent : "",
+        custom: state.custom.map((d) => {
+          const o = { id: d.id, name: d.name, flavor: d.flavor, effects: d.effects.slice() };
+          if (d.src) o.src = { bg: d.src.bg, accent: d.src.accent }; else o.colors = Object.assign({}, d.colors);
+          return o;
+        }),
+        extras,
+        extensions: this.activeIds(CFG.extensions),
+        apps: this.activeIds(CFG.apps),
+      };
+      const mode = Updates.info().mode;
+      if (Updates.via === "bridge" && ["auto", "notify", "off"].includes(mode)) p.updates = mode;
+      if (!want("designs")) { delete p.design; delete p.accent; delete p.custom; }
+      if (!want("extras")) delete p.extras;
+      if (!want("items")) { delete p.extensions; delete p.apps; }
+      if (part && part !== "all") delete p.updates;
+      return p;
+    },
+    encode(p) {
+      try { return this.CODE + btoa(unescape(encodeURIComponent(JSON.stringify(p)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+      catch (_) { return ""; }
+    },
+    // Text (JSON, a config code or a design share code) → {kind, config}
+    parse(text) {
+      const s = String(text || "").trim();
+      if (!s) throw new Error("Paste a config or choose a file first.");
+      if (s.length > 300000) throw new Error("That's far too big for a Moggtify config.");
+      if (/^mogg:/.test(s)) {
+        const d = decodeDesign(s);
+        if (!d) throw new Error("That design code is broken. Ask for a fresh one.");
+        return { kind: "design", design: d };
+      }
+      let raw = null;
+      if (s.startsWith(this.CODE)) {
+        try {
+          const b64 = s.slice(this.CODE.length).replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+          raw = JSON.parse(decodeURIComponent(escape(atob(b64 + "===".slice((b64.length + 3) % 4)))));
+        } catch (_) { throw new Error("That config code is broken. Copy it again – all of it."); }
+      } else {
+        try { raw = JSON.parse(s); } catch (_) { throw new Error("That isn't a Moggtify config. Use a .json file saved from this page, or a code that starts with moggconfig:"); }
+      }
+      return { kind: "config", config: this.clean(raw) };
+    },
+    clean(raw) {
+      if (!raw || typeof raw !== "object" || raw.moggtify !== this.MARK) throw new Error("That isn't a Moggtify config.");
+      if (raw.v !== 1) throw new Error("This config was made with a newer Moggtify. Update Moggtify, then try again.");
+      const ids = (a, max) => (Array.isArray(a) ? Array.from(new Set(a.filter((x) => typeof x === "string" && x.length <= 64))).slice(0, max) : null);
+      const p = { name: cleanName(raw.name, "Shared config"), app: typeof raw.app === "string" ? raw.app.slice(0, 20) : "" };
+      p.custom = [];
+      if (Array.isArray(raw.custom)) {
+        for (const c of raw.custom.slice(0, MAX_CUSTOM)) {
+          const d = sanitizeDesign(Object.assign({}, c, { id: typeof c?.id === "string" && /^my-[a-z0-9]{1,24}$/.test(c.id) ? c.id : "my-x" + Math.random().toString(36).slice(2, 10) }));
+          if (d) p.custom.push(d);
+        }
+      }
+      if (typeof raw.design === "string" && /^[a-z0-9-]{1,40}$/.test(raw.design) && (DESIGNS.some((d) => d.id === raw.design) || p.custom.some((d) => d.id === raw.design))) p.design = raw.design;
+      if (raw.accent === "" || Color.valid(raw.accent)) p.accent = raw.accent ? Color.norm(raw.accent) : "";
+      if (raw.extras && typeof raw.extras === "object") {
+        const known = this.extraIds();
+        p.extras = {};
+        for (const id of known) if (has(raw.extras, id) && typeof raw.extras[id] === "boolean") p.extras[id] = raw.extras[id];
+      }
+      const cat = this.catalog();
+      const keep = (list, catList) => (list ? list.filter((id) => catList.some((c) => c.id === id)) : null);
+      const ex = keep(ids(raw.extensions, 64), cat.extensions);
+      const ap = keep(ids(raw.apps, 64), cat.apps);
+      if (ex) p.extensions = ex;
+      if (ap) p.apps = ap;
+      if (["auto", "notify", "off"].includes(raw.updates)) p.updates = raw.updates;
+      return p;
+    },
+    sameDesign(x, d) {
+      return x.name === d.name && x.flavor === d.flavor && x.effects.join() === d.effects.join() && COLOR_KEYS.every((k) => x.colors[k] === d.colors[k]);
+    },
+    // What loading p would change, grouped so each group can be skipped.
+    diff(p) {
+      const name = (id) => { const d = designById(id) || p.custom.find((x) => x.id === id); return d ? d.name || d.id : id; };
+      const groups = [];
+      // designs
+      const lines = [];
+      const fresh = p.custom.filter((d) => !state.custom.some((x) => this.sameDesign(x, d)));
+      if (p.design && p.design !== state.design) lines.push(name(state.design) + " → " + name(p.design));
+      if (has(p, "accent") && p.accent !== (state.accent || "")) lines.push(p.accent ? "Accent color " + p.accent : "The design's own accent color");
+      if (fresh.length) lines.push(fresh.length === 1 ? "1 own design: " + fresh[0].name : fresh.length + " own designs: " + fresh.slice(0, 4).map((d) => d.name).join(", ") + (fresh.length > 4 ? " …" : ""));
+      if (lines.length) groups.push({ id: "designs", label: "Designs", icon: ICONS.designs, lines });
+      // extras
+      if (p.extras) {
+        const meta = (id) => EXTRAS.find((m) => m.id === id);
+        const on = [], off = [];
+        for (const [id, v] of Object.entries(p.extras)) if (v !== isEnabled(id)) (v ? on : off).push((meta(id) || {}).name || id);
+        const l = [];
+        if (on.length) l.push("On: " + on.join(", "));
+        if (off.length) l.push("Off: " + off.join(", "));
+        if (l.length) groups.push({ id: "extras", label: "Extras", icon: ICONS.extras, lines: l });
+      }
+      // extensions + apps
+      const cat = this.catalog();
+      const now = { extensions: this.activeIds(CFG.extensions), apps: this.activeIds(CFG.apps) };
+      const l2 = [];
+      for (const key of ["extensions", "apps"]) {
+        if (!p[key]) continue;
+        const nm = (id) => (cat[key].find((c) => c.id === id) || {}).name || id;
+        const on = p[key].filter((id) => !now[key].includes(id)).map(nm);
+        const off = now[key].filter((id) => !p[key].includes(id) && cat[key].some((c) => c.id === id && !c.required)).map(nm);
+        const what = key === "apps" ? "Apps" : "Extensions";
+        if (on.length) l2.push(what + " on: " + on.join(", "));
+        if (off.length) l2.push(what + " off: " + off.join(", "));
+      }
+      if (l2.length) groups.push({ id: "items", label: "Extensions & apps", icon: ICONS.store, lines: l2, restart: true });
+      // update mode
+      if (p.updates && Updates.via === "bridge" && p.updates !== Updates.info().mode) {
+        groups.push({ id: "updates", label: "Updates", icon: ICONS.update, lines: [{ auto: "Install updates automatically", notify: "Ask before updating", off: "Don't check for updates" }[p.updates]] });
+      }
+      return groups;
+    },
+    // Apply the chosen groups. Returns {restart} when Spotify needs one.
+    async apply(p, pick) {
+      const out = { restart: false, error: "" };
+      if (pick.designs) {
+        let n = 0;
+        for (const d of p.custom) {
+          const twin = state.custom.find((x) => this.sameDesign(x, d));
+          if (twin) { if (p.design === d.id) p.design = twin.id; continue; }
+          if (state.custom.length >= MAX_CUSTOM) break;
+          if (state.custom.some((x) => x.id === d.id)) {
+            const id = "my-" + (Date.now() + n++).toString(36);
+            if (p.design === d.id) p.design = id;
+            d.id = id;
+          }
+          state.custom.push(d);
+        }
+        if (has(p, "accent")) state.accent = p.accent;
+        saveState();
+        if (p.design && designById(p.design) && p.design !== state.design) design.set(p.design);
+        else renderDesign();
+      }
+      if (pick.extras && p.extras) {
+        for (const [id, v] of Object.entries(p.extras)) if (v !== isEnabled(id)) setExtraEnabled(id, v);
+      }
+      if (pick.items && (p.extensions || p.apps)) {
+        if (!BRIDGE) out.error = "Extensions and apps need the Moggtify helper. Open the Moggtify app and click Repair, then load the config again.";
+        else {
+          try {
+            const r = await Updates.bridge("/v1/config", true, { extensions: p.extensions, apps: p.apps });
+            out.restart = !!(r && r.changed);
+          } catch (e) { out.error = "Extensions and apps couldn't be switched: " + (e && e.message === "unreachable" ? "the Moggtify helper isn't running." : (e && e.message) || "the Moggtify helper said no."); }
+        }
+      }
+      if (pick.updates && p.updates) await Updates.setMode(p.updates);
+      return out;
+    },
+  };
+
+  function renderConfigTab() {
+    const box = el("div", { class: "mogg-cfg" });
+    const PARTS = [
+      ["all", "All"],
+      ["designs", "Designs"],
+      ["extras", "Extras"],
+      ["items", "Extensions & apps"],
+    ];
+    const partLabel = { designs: "designs", extras: "extras", items: "extensions & apps" };
+    let loaded = null;    // {config, groups, only}
+    let errText = "", applying = false, restartNote = false, wantPart = "all";
+
+    // ---- export ----
+    async function exportConfig(part) {
+      const p = Config.build("My Moggtify", part);
+      const suffix = part === "all" ? "" : " (" + partLabel[part] + ")";
+      if (BRIDGE && Updates.via !== "github") {
+        try {
+          const r = await Updates.bridge("/v1/config/save", true, { name: suffix ? partLabel[part] : "", config: p });
+          toast("Saved to Downloads: " + String(r.path || "").split("\\").pop(), 4000);
+          return;
+        } catch (_) { /* fall back to a browser download */ }
+      }
+      try {
+        const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(p, null, 2)], { type: "application/json" })), download: "Moggtify config" + suffix + ".json", style: { display: "none" } });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        toast("Config saved – check your Downloads folder.");
+      } catch (_) {
+        toast(copyText(Config.encode(p)) ? "Couldn't save a file here – the config code is on your clipboard instead." : "Couldn't save the config.");
+      }
+    }
+    function copyCode() {
+      const code = Config.encode(Config.build("My Moggtify", "all"));
+      toast(code && copyText(code) ? "Config code copied – paste it anywhere to share it" : "Couldn't copy the code.");
+    }
+
+    // ---- import ----
+    const fileInput = el("input", { type: "file", accept: ".json,application/json,text/plain", hidden: true, onchange: () => { const f = fileInput.files && fileInput.files[0]; if (f) readFile(f); fileInput.value = ""; } });
+    function pick(part) { wantPart = part; fileInput.click(); }
+    function readFile(f) {
+      if (f.size > 300000) { errText = "That file is far too big for a Moggtify config."; draw(); return; }
+      const r = new FileReader();
+      r.onload = () => load(String(r.result || ""));
+      r.onerror = () => { errText = "Couldn't read that file."; draw(); };
+      r.readAsText(f);
+    }
+    function load(text) {
+      errText = ""; loaded = null;
+      try {
+        const res = Config.parse(text);
+        if (res.kind === "design") {
+          design.save(generateDesign(res.design));
+          toast("Design “" + res.design.name + "” added to your designs");
+        } else {
+          const only = wantPart;
+          const groups = Config.diff(res.config).filter((g) => only === "all" || g.id === only);
+          if (!groups.length) toast(only === "all" ? "Nothing to change – you already have this config." : "Nothing to change in " + partLabel[only] + ".");
+          else loaded = { config: res.config, groups };
+        }
+      } catch (e) { errText = e.message || "That didn't work."; }
+      wantPart = "all";
+      draw();
+    }
+    async function apply() {
+      if (!loaded || applying) return;
+      const { config, groups } = loaded;
+      applying = true; draw();
+      const r = await Config.apply(config, Object.fromEntries(groups.map((g) => [g.id, true])));
+      applying = false; loaded = null;
+      errText = r.error;
+      if (r.restart) restartNote = true;
+      toast(r.error ? "Config imported, with one problem – see below" : "Config imported");
+      draw();
+    }
+
+    // Drop a file (or a code) anywhere on the tab; Ctrl+V pastes a code.
+    let depth = 0;
+    box.addEventListener("dragenter", (e) => { e.preventDefault(); depth++; box.classList.add("dropping"); });
+    box.addEventListener("dragover", (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; });
+    box.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; box.classList.remove("dropping"); } });
+    box.addEventListener("drop", (e) => {
+      e.preventDefault(); depth = 0; box.classList.remove("dropping");
+      wantPart = "all";
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) readFile(f); else if (e.dataTransfer) load(e.dataTransfer.getData("text"));
+    });
+    const onPaste = (e) => {
+      if (!box.isConnected || /^(input|textarea)$/i.test((e.target && e.target.tagName) || "")) return;
+      const t = e.clipboardData && e.clipboardData.getData("text");
+      if (t && /^\s*(moggconfig:|mogg:|\{)/.test(t)) { e.preventDefault(); wantPart = "all"; load(t); }
+    };
+    document.addEventListener("paste", onPaste);
+
+    const btn = (label, onclick, main) => el("button", { type: "button", class: "mogg-btn" + (main ? " mogg-cfg-main" : " mogg-cfg-part"), onclick }, label);
+    function draw() {
+      box.textContent = "";
+      box.append(
+        el("div", { class: "mogg-cfg-drop", "aria-hidden": "true" }, el("span", { html: ICONS.upload }), "Drop your config to import it"),
+        fileInput,
+        el("h3", { class: "mogg-cfg-h" }, "Backup & restore"),
+        el("p", { class: "mogg-cfg-p" }, "Export your Moggtify config as a JSON file and import it again – on another PC, after a reinstall, or from a friend."),
+        el("div", { class: "mogg-cfg-warn" }, el("span", { html: ICONS.info }), "Private data, like the key Spotify uses to talk to Moggtify, is never exported."),
+        el("div", { class: "mogg-cfg-warn" }, el("span", { html: ICONS.info }), "Importing replaces the parts you pick. Export first if you want to keep your current setup."),
+        el("h4", { class: "mogg-cfg-sub" }, "What's in a config"),
+        el("p", { class: "mogg-cfg-p" }, "Design and accent, your own designs, extras, extensions & apps, update setting"));
+
+      const imp = el("section", { class: "mogg-cfg-sec" },
+        el("h4", { class: "mogg-cfg-sub" }, "Import"),
+        el("p", { class: "mogg-cfg-p" }, "Pick a config file, drop it anywhere here, or paste a code with Ctrl+V. You see what changes before anything happens."),
+        el("div", { class: "mogg-cfg-btns" }, PARTS.map(([id, label]) => btn(id === "all" ? "Import all" : "Import " + label.toLowerCase(), () => pick(id), id === "all"))));
+      box.append(imp);
+      if (errText) imp.append(el("div", { class: "mogg-cfg-warn bad" }, el("span", { html: ICONS.info }), errText));
+
+      if (loaded) {
+        const { config, groups } = loaded;
+        imp.append(el("div", { class: "mogg-cfg-preview" },
+          el("div", { class: "mogg-cfg-preview-h" }, "Import “" + config.name + "”" + (config.app ? " · made with Moggtify " + config.app : "")),
+          el("ul", null, groups.map((g) => el("li", null, el("b", null, g.label + (g.restart ? " (restarts Spotify)" : "") + ": "), g.lines.join(" · ")))),
+          el("div", { class: "mogg-cfg-btns" },
+            el("button", { type: "button", class: "mogg-btn mogg-cfg-main", disabled: applying, onclick: apply }, applying ? "Importing …" : "Import"),
+            el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost", onclick: () => { loaded = null; draw(); } }, "Cancel"))));
+      }
+      if (restartNote) {
+        imp.append(el("div", { class: "mogg-cfg-warn ok" }, el("span", { html: ICONS.refresh }),
+          el("span", null, "Extensions and apps switch with a restart (or the next time Spotify closes). "),
+          el("button", { type: "button", class: "mogg-cfg-link", onclick: () => Updates.restart() }, "Restart Spotify now")));
+      }
+
+      box.append(el("section", { class: "mogg-cfg-sec" },
+        el("h4", { class: "mogg-cfg-sub" }, "Export"),
+        el("p", { class: "mogg-cfg-p" }, "Saves your current config to your Downloads folder."),
+        el("div", { class: "mogg-cfg-btns" },
+          PARTS.map(([id, label]) => btn(id === "all" ? "Export all" : "Export " + label.toLowerCase(), () => exportConfig(id), id === "all")),
+          el("button", { type: "button", class: "mogg-cfg-link", onclick: copyCode }, "Copy as code"))));
+    }
+    draw();
+    return { node: box, update() {}, dispose() { document.removeEventListener("paste", onPaste); } };
+  }
+
+  /* ------------------------------------------------------------------ */
   /* The Moggtify Hub – a page next to the Marketplace (or a dialog)     */
   /* ------------------------------------------------------------------ */
 
-  const TAB_ALIAS = { installed: "marketplace", about: "updates" };
+  const TAB_ALIAS = { installed: "marketplace", about: "updates", backup: "config", profile: "config", configs: "config" };
   const TABS = [
     { id: "designs", label: "Designs", icon: ICONS.designs, sub: "Recolor Spotify in one click. Changes apply live and stay after restarts.", render: renderDesignsTab },
     { id: "studio", label: "Studio", icon: ICONS.studio, sub: "Mix your own design. Two colors are enough – Moggtify builds the rest.", render: renderStudioTab },
     { id: "extras", label: "Extras", icon: ICONS.extras, sub: "Small upgrades that run inside Spotify. Switch them on or off any time.", render: renderExtrasTab },
     { id: "marketplace", label: "Marketplace", icon: ICONS.store, sub: "Community themes, extensions and apps – and what Moggtify set up for you.", render: renderMarketplaceTab },
+    { id: "config", label: "Config", icon: ICONS.config, sub: "Save your whole setup as a config file, restore it, or load one from a friend.", render: renderConfigTab },
     { id: "updates", label: "Updates", icon: ICONS.update, sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
   ];
   const tabId = (id) => { id = TAB_ALIAS[id] || id; return TABS.some((t) => t.id === id) ? id : null; };
@@ -1952,7 +2280,12 @@
         const t = TABS.find((x) => x.id === tabId(id)) || TABS[0];
         view.tab = hub.tab = t.id;
         try { localStorage.setItem(TAB_KEY, t.id); } catch (_) {}
-        for (const b of tabButtons) { const on = b.dataset.tab === t.id; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; }
+        for (const b of tabButtons) {
+          const on = b.dataset.tab === t.id;
+          b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+          // keep the active pill visible when the bar scrolls (narrow windows)
+          if (on && b.parentNode) { const bar = b.parentNode; const l = b.offsetLeft - bar.offsetLeft; if (l < bar.scrollLeft || l + b.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = Math.max(0, l - 24); }
+        }
         subEl.textContent = t.sub;
         panel.setAttribute("aria-labelledby", "mogg-tab-" + t.id);
         view.leave();
@@ -2170,6 +2503,38 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 .mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
 .mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
 @keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
+
+/* ---- config tab ---- */
+.mogg-cfg{position:relative;max-width:720px;min-height:60vh;padding-bottom:24px}
+.mogg-cfg-h{margin:0;font-size:20px;font-weight:800;letter-spacing:-.02em;color:var(--mh-text)}
+.mogg-cfg-sub{margin:22px 0 0;font-size:15px;font-weight:800;color:var(--mh-text)}
+.mogg-cfg-p{margin:6px 0 0;font-size:13.5px;line-height:1.5;color:var(--mh-sub)}
+.mogg-cfg-warn{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px;padding:11px 14px;border-radius:8px;background:rgba(245,166,35,.14);box-shadow:inset 0 0 0 1px rgba(245,166,35,.45);font-size:13px;font-weight:600;line-height:1.45;color:var(--mh-text)}
+.mogg-cfg-warn>span:first-child{flex:none;display:grid;color:#f5a623}
+.mogg-cfg-warn svg{width:18px;height:18px}
+.mogg-cfg-warn.bad{background:rgba(226,33,52,.12);box-shadow:inset 0 0 0 1px rgba(226,33,52,.5)}
+.mogg-cfg-warn.bad>span:first-child{color:#f15e6c}
+.mogg-cfg-warn.ok{background:rgba(var(--mh-accent-rgb),.12);box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.4)}
+.mogg-cfg-warn.ok>span:first-child{color:var(--mh-accent)}
+.mogg-cfg-sec{margin-top:26px;padding-top:4px;border-top:1px solid var(--mh-line)}
+.mogg-cfg-btns{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}
+.mogg-btn.mogg-cfg-main{background:var(--mh-text);color:var(--mh-frame,#121212)}
+.mogg-btn.mogg-cfg-main:hover{filter:brightness(.92)}
+.mogg-btn.mogg-cfg-part{background:rgba(var(--mh-accent-rgb),.16);color:var(--mh-text);box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.35)}
+.mogg-btn.mogg-cfg-part:hover{background:rgba(var(--mh-accent-rgb),.26)}
+.mogg-cfg-link{all:unset;cursor:pointer;margin-left:6px;font-size:13px;font-weight:700;color:var(--mh-sub);text-decoration:underline;text-underline-offset:3px}
+.mogg-cfg-link:hover{color:var(--mh-text)}
+.mogg-cfg-link:focus-visible{outline:2px solid var(--mh-accent);outline-offset:2px;border-radius:3px}
+.mogg-cfg-preview{margin-top:14px;padding:14px 16px;border-radius:10px;background:var(--mh-fill);box-shadow:inset 0 0 0 1px var(--mh-line)}
+.mogg-cfg-preview-h{font-size:14px;font-weight:800;color:var(--mh-text)}
+.mogg-cfg-preview ul{margin:8px 0 0;padding:0 0 0 18px;display:grid;gap:4px;font-size:13px;line-height:1.45;color:var(--mh-sub)}
+.mogg-cfg-preview b{color:var(--mh-text)}
+.mogg-btn.mogg-cfg-ghost{background:transparent;box-shadow:inset 0 0 0 1px var(--mh-line)}
+.mogg-cfg-drop{position:absolute;inset:-8px;z-index:5;display:none;place-content:center;justify-items:center;gap:12px;border-radius:14px;border:2px dashed var(--mh-accent);background:color-mix(in srgb,var(--mh-base) 84%,transparent);backdrop-filter:blur(4px);font-size:17px;font-weight:800;color:var(--mh-text);pointer-events:none}
+.mogg-cfg-drop span{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:rgba(var(--mh-accent-rgb),.18);color:var(--mh-accent)}
+.mogg-cfg-drop svg{width:26px;height:26px}
+.mogg-cfg.dropping .mogg-cfg-drop{display:grid;animation:mogg-cfg-in .16s ease}
+@keyframes mogg-cfg-in{from{opacity:0;transform:scale(.98)}}
 
 /* ---- updates tab ---- */
 .mogg-updcard{display:flex;align-items:center;gap:18px;padding:20px 22px;border-radius:14px;background:var(--mh-fill);box-shadow:inset 0 0 0 1px var(--mh-line)}
@@ -2486,6 +2851,12 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
       info: () => Updates.info(),
       check: () => Updates.check(),
       install: () => Updates.update(),
+    },
+    // Configs: export the current setup, or read one (validated, not applied).
+    config: {
+      build: (name) => Config.build(name),
+      code: (name) => Config.encode(Config.build(name)),
+      parse: (text) => Config.parse(text),
     },
     player: { last: () => lastData, check: checkPlayer },
     sleep,

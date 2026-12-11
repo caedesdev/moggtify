@@ -138,6 +138,26 @@ type clientConfig struct {
 	Download   string          `json:"download"` // latest Moggtify.exe
 	Page       string          `json:"page"`     // route of the Moggtify page app
 	Bridge     *bridgeConfig   `json:"bridge,omitempty"`
+	Catalog    catalogRefs     `json:"catalog"` // everything a profile may switch on or off
+}
+
+type catalogRef struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Required bool   `json:"required,omitempty"`
+}
+
+type catalogRefs struct {
+	Extensions []catalogRef `json:"extensions"`
+	Apps       []catalogRef `json:"apps"`
+}
+
+func refsOf(items []CatalogItem) []catalogRef {
+	out := make([]catalogRef, 0, len(items))
+	for _, it := range items {
+		out = append(out, catalogRef{ID: it.ID, Name: it.Name, Required: it.Required})
+	}
+	return out
 }
 
 type bridgeConfig struct {
@@ -164,6 +184,7 @@ func buildExtras(cfg Config) []byte {
 		Releases:   releaseAPI,
 		Download:   RepoURL + "/releases/latest/download/" + releaseAsset,
 		Page:       "/" + pageApp,
+		Catalog:    catalogRefs{Extensions: refsOf(bundledExtensions), Apps: refsOf(bundledApps)},
 	}
 	if cfg.BridgeToken != "" {
 		cc.Bridge = &bridgeConfig{Token: cfg.BridgeToken, Ports: bridgePorts}
