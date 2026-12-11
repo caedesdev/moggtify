@@ -219,3 +219,21 @@ func TestNormalizeUpdateMode(t *testing.T) {
 		}
 	}
 }
+
+func TestSwapPageAppSource(t *testing.T) {
+	head := `((e)=>{...})(self).push([["spicetify-routes-moggtify"],{"spicetify-routes-moggtify":(e,t,n)=>{
+"use strict";n.r(t),n.d(t,{default:()=>render});
+`
+	chunk := []byte(head + "// Moggtify page – old\nfunction render(){}\n\n}}]);")
+	out, ok := swapPageAppSource(chunk, []byte("// Moggtify page – new\nfunction render(){ return 1 }\n"))
+	if !ok {
+		t.Fatal("swap failed")
+	}
+	want := head + "// Moggtify page – new\nfunction render(){ return 1 }\n}}]);"
+	if string(out) != want {
+		t.Errorf("got\n%s\nwant\n%s", out, want)
+	}
+	if _, ok := swapPageAppSource([]byte("something else"), []byte("x")); ok {
+		t.Error("an unknown file must not be touched")
+	}
+}

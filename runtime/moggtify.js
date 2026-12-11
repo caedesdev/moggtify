@@ -1462,13 +1462,77 @@
         it.tip ? el("div", { class: "mogg-tip" }, el("span", { html: ICONS.tip }), el("span", null, it.tip)) : null));
   }
 
+  // Other custom apps live in webpack chunks named "spicetify-routes-<app>"
+  // (that's how Spicetify registers them). Loading that chunk gives us the
+  // app's React component, which the page app renders inside our tab.
+  const AppEmbed = {
+    webpackRequire() {
+      if (webpack.require) return webpack.require;
+      // Ask every chunk list whose push is webpack's (a plain array's isn't).
+      for (const g of ["rspackChunk", "rspackChunkclient_web", "webpackChunkclient_web"]) {
+        const list = self[g];
+        if (!list || typeof list.push !== "function" || list.push === Array.prototype.push) continue;
+        try { list.push([[Symbol("moggtify")], {}, (r) => { if (!webpack.require) webpack.require = r; }]); } catch (_) {}
+        if (webpack.require) break;
+      }
+      return webpack.require || null;
+    },
+    available(app) {
+      const S = spice();
+      const list = S && S.Config && S.Config.custom_apps;
+      return Array.isArray(list) && list.includes(app);
+    },
+    async load(app) {
+      const req = this.webpackRequire();
+      if (!req || typeof req.e !== "function") throw new Error("Spotify's module loader isn't reachable");
+      const id = "spicetify-routes-" + app;
+      await req.e(id);
+      const mod = req(id);
+      const comp = mod && (mod.default || mod.render);
+      if (typeof comp !== "function") throw new Error(app + " has no page component");
+      return comp;
+    },
+  };
+
   function renderMarketplaceTab() {
     const exts = Array.isArray(CFG.extensions) ? CFG.extensions : [];
     const apps = (Array.isArray(CFG.apps) ? CFG.apps : []).filter((a) => a && a.id !== "marketplace");
     const group = (title, items) => el("section", { class: "mogg-sec" },
       el("div", { class: "mogg-sec-head" }, el("h3", null, title, el("span", null, String(items.length)))),
       items.length ? el("div", { class: "mogg-cards" }, items.map(catalogCard)) : el("p", { class: "mogg-empty" }, "Nothing here yet."));
-    const node = el("div", null,
+
+    // The real Marketplace, right here – when the page can host it.
+    const host = hub.host === "page" ? hub.embedHost : null;
+    if (host && AppEmbed.available("marketplace")) {
+      const slot = el("div", { class: "mogg-market-slot" });
+      const loading = el("div", { class: "mogg-market-loading", role: "status" }, el("i", { "aria-hidden": "true" }), "Loading the Marketplace …");
+      const builtIn = el("details", { class: "mogg-market-builtin" },
+        el("summary", null, "Built in by Moggtify", el("span", null, exts.length + " extensions · " + apps.length + " apps")),
+        group("Active extensions", exts),
+        group("Apps in your top bar", apps));
+      const node = el("div", { class: "mogg-market" }, loading, slot, builtIn);
+      let alive = true;
+      const fail = (e) => {
+        if (!alive) return;
+        warn("marketplace embed", e);
+        try { host.embed(null); } catch (_) {}
+        node.textContent = "";
+        node.append(
+          el("div", { class: "mogg-note", style: "margin-top:0" }, el("span", { html: ICONS.info }),
+            el("p", null, el("b", null, "The Marketplace couldn't load here. "), "Open it on its own page instead.")),
+          classic());
+      };
+      AppEmbed.load("marketplace").then((component) => {
+        if (!alive) return;
+        loading.remove();
+        host.embed({ node: slot, component, key: Date.now(), onError: fail });
+      }, fail);
+      return { node, dispose() { alive = false; try { host.embed(null); } catch (_) {} } };
+    }
+    return { node: classic() };
+
+    function classic() {
+      return el("div", null,
       el("div", { class: "mogg-hero" },
         el("span", { class: "mogg-hero-ico", html: ICONS.store }),
         el("div", { class: "txt" },
@@ -1477,7 +1541,7 @@
         el("button", { type: "button", class: "mogg-btn primary", onclick: openMarketplace }, "Open Marketplace", el("span", { class: "i", html: ICONS.arrow }))),
       group("Active extensions", exts),
       group("Apps in your top bar", apps));
-    return { node };
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -1833,7 +1897,6 @@
   function renderUpdatesTab() {
     const box = el("div");
     const S = spice();
-    const engine = S && S.Config && S.Config.version ? "Spicetify " + S.Config.version : "Spicetify";
     const fact = (label, ...value) => el("div", { class: "mogg-fact" }, el("dt", null, label), el("dd", null, ...value));
     const link = (href, text) => el("a", { class: "mogg-link", href, target: "_blank", rel: "noopener noreferrer" }, text, el("span", { class: "i", html: ICONS.external }));
     const ago = (ms) => {
@@ -1884,7 +1947,6 @@
         el("div", { class: "mogg-sec-head" }, el("h3", null, "About")),
         el("dl", { class: "mogg-facts" },
           fact("Version", "Moggtify " + (CFG.version || VERSION)),
-          fact("Engine", engine),
           fact("Last check", ago(i.checked)),
           fact("Shortcut", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")),
           fact("Source", REPO ? link(REPO, REPO.replace(/^https:\/\/(www\.)?/, "")) : "Open source")),
@@ -2344,8 +2406,9 @@
     },
 
     // Called by the custom app (runtime/app/index.js).
-    mountPage(container) {
+    mountPage(container, host) {
       if (!container) return;
+      this.embedHost = host && typeof host.embed === "function" && host.portals ? host : null;
       pageSeen = true;
       if (this.host === "dialog") this.destroyDialog();
       if (this.view) this.view.dispose();
@@ -2361,7 +2424,7 @@
     unmountPage(container) {
       if (this.host !== "page" || (container && this.pageHost !== container)) return;
       this.view.dispose();
-      this.view = null; this.host = ""; this.pageHost = null;
+      this.view = null; this.host = ""; this.pageHost = null; this.embedHost = null;
       bus.emit("hubclose");
     },
 
@@ -2503,6 +2566,21 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 .mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
 .mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
 @keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
+
+/* ---- marketplace tab ---- */
+.mogg-market{min-height:60vh}
+.mogg-market-slot{margin:0 -8px}
+.mogg-market-slot .contentSpacing{padding-left:8px!important;padding-right:8px!important}
+.mogg-market-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:240px;font-size:14px;font-weight:700;color:var(--mh-sub)}
+.mogg-market-loading i{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(var(--mh-rgb),.2);border-top-color:var(--mh-accent);animation:mogg-spin .8s linear infinite}
+@keyframes mogg-spin{to{transform:rotate(360deg)}}
+.mogg-market-builtin{margin-top:32px;border-top:1px solid var(--mh-line);padding-top:6px}
+.mogg-market-builtin>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:12px 0;font-size:15px;font-weight:800;color:var(--mh-text)}
+.mogg-market-builtin>summary::-webkit-details-marker{display:none}
+.mogg-market-builtin>summary::before{content:"";width:8px;height:8px;border-right:2px solid var(--mh-sub);border-bottom:2px solid var(--mh-sub);transform:rotate(-45deg);transition:transform .2s ease}
+.mogg-market-builtin[open]>summary::before{transform:rotate(45deg)}
+.mogg-market-builtin>summary span{font-size:13px;font-weight:600;color:var(--mh-sub)}
+.mogg-market-builtin .mogg-sec{margin-top:14px}
 
 /* ---- config tab ---- */
 .mogg-cfg{position:relative;max-width:720px;min-height:60vh;padding-bottom:24px}
@@ -2843,7 +2921,7 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
     },
     topbar: { element: () => null, ensure: () => {} }, // the button next to the profile picture is gone
     page: {
-      mount: (container) => hub.mountPage(container),
+      mount: (container, host) => hub.mountPage(container, host),
       unmount: (container) => hub.unmountPage(container),
       path: PAGE,
     },

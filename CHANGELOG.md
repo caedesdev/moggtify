@@ -2,6 +2,13 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.4.0
+
+- The full Marketplace now lives inside Moggtify: browse, search and install right in the Marketplace tab.
+- What Moggtify set up for you is still there, folded away below the Marketplace.
+- The Updates tab no longer lists the engine version.
+- Moggtify updates now refresh its page right away, without waiting for a full re-apply.
+
 ## 1.3.0
 
 - New Config tab in the Hub: export your setup as a JSON file and import it again.

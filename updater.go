@@ -6,6 +6,7 @@ package main
 // the new runtime into Spotify and restarts the background helper.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -342,7 +343,7 @@ func applyUpdate() error {
 		_ = saveConfig(cfg)
 		return err
 	}
-	hot := hotSwapRuntime()
+	hot := hotSwapRuntime() && hotSwapPageApp()
 	cfg.PendingApply = !hot || !engineInSync(cfg)
 	return saveConfig(cfg)
 }
@@ -366,6 +367,47 @@ func hotSwapRuntime() bool {
 		return false
 	}
 	return copyFile(src, dst) == nil
+}
+
+// hotSwapPageApp updates the Moggtify page app inside the patched client.
+// Spicetify wraps runtime/app/index.js into xpui/spicetify-routes-moggtify.js;
+// we swap just our part of that file, so no full apply is needed. It reports
+// false when the file isn't there or doesn't look like we expect.
+func hotSwapPageApp() bool {
+	dst := filepath.Join(xpuiDir(), "spicetify-routes-"+pageApp+".js")
+	old, err := os.ReadFile(dst)
+	if err != nil {
+		return false
+	}
+	src, err := assets.ReadFile("runtime/app/index.js")
+	if err != nil {
+		return false
+	}
+	out, ok := swapPageAppSource(old, src)
+	if !ok {
+		return false
+	}
+	if bytes.Equal(out, old) {
+		return true
+	}
+	return writeFileAtomic(dst, out) == nil
+}
+
+// swapPageAppSource replaces the shim between its first comment line and
+// Spicetify's closing "}}]);" with src.
+func swapPageAppSource(chunk, src []byte) ([]byte, bool) {
+	const marker = "// Moggtify page"
+	i := bytes.Index(chunk, []byte(marker))
+	j := bytes.LastIndex(chunk, []byte("}}]);"))
+	if i < 0 || j < i {
+		return nil, false
+	}
+	out := make([]byte, 0, len(chunk)+len(src))
+	out = append(out, chunk[:i]...)
+	out = append(out, bytes.TrimRight(src, "\r\n")...)
+	out = append(out, '\n')
+	out = append(out, chunk[j:]...)
+	return out, true
 }
 
 // engineInSync reports whether Spicetify already lists every extension and

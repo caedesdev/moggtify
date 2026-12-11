@@ -53,6 +53,25 @@
     LocalStorage: { get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
   });
 
+  // A fake Marketplace chunk, loaded the way Spicetify registers custom apps
+  // ("spicetify-routes-<app>"). ?market=fail makes it throw.
+  (function fakeWebpack() {
+    const modules = {
+      "spicetify-routes-marketplace": { default: () => {
+        if (new URLSearchParams(location.search).get("market") === "fail") throw new Error("boom");
+        const box = document.createElement("section");
+        box.className = "contentSpacing mock-market";
+        const tabs = ["Extensions", "Themes", "Snippets", "Apps", "Installed"].map((t, i) => "<button class=\"mock-mtab" + (i ? "" : " on") + "\">" + t + "</button>").join("");
+        const cards = ["Beautiful Lyrics", "Catppuccin", "Comfy", "Spicy Lyrics", "Volume Percentage", "Hide Podcasts", "Sort Play", "Adblockify"].map((n, i) => "<div class=\"mock-mcard\"><div class=\"mock-mimg\" style=\"background:hsl(" + i * 45 + " 60% 45%)\"></div><b>" + n + "</b><small>by community</small><button>Install</button></div>").join("");
+        box.innerHTML = "<div class=\"mock-mhead\"><h1>Marketplace</h1><input placeholder=\"Search\"></div><div class=\"mock-mtabs\">" + tabs + "</div><div class=\"mock-mgrid\">" + cards + "</div>";
+        return box;
+      } },
+    };
+    const req = (id) => modules[id];
+    req.e = (id) => new Promise((res, rej) => setTimeout(() => (modules[id] ? res() : rej(new Error("no chunk " + id))), 600));
+    window.webpackChunkclient_web = { push: ([ids, mods, runtime]) => { if (runtime) runtime(req); } };
+  })();
+
   // Routes: "/moggtify" mounts the Moggtify page into the main view, the way
   // the custom app (runtime/app/index.js) does in Spotify.
   let host = null, stash = null;
@@ -70,7 +89,13 @@
       host.className = "mogg-page-host";
       main.classList.add("app");
       main.append(host);
-      M.page.mount(host);
+      // Like the page app: other custom apps are rendered into a node the
+      // runtime hands over. Here a "component" returns a plain DOM node.
+      let embedded = null;
+      M.page.mount(host, { portals: true, embed: (e) => {
+        if (embedded) { embedded.remove(); embedded = null; }
+        if (e && e.node) { try { embedded = e.component(); e.node.append(embedded); } catch (err) { e.onError && e.onError(err); } }
+      } });
     } else if (p !== "/") document.title = "navigated " + p;
   }
 
