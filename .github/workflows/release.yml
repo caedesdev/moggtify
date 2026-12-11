@@ -79,8 +79,20 @@ jobs:
             exit $LASTEXITCODE
           }
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
-          @(
-            'Download **Moggtify.exe** below, run it and click **Install**.'
+          # The matching CHANGELOG.md section goes first: Moggtify shows it in Spotify as "What's new".
+          $changes = @()
+          if (Test-Path CHANGELOG.md) {
+            $version = $env:TAG.TrimStart('v')
+            $inside = $false
+            foreach ($line in Get-Content CHANGELOG.md -Encoding utf8) {
+              if ($line -match '^##\s+v?(\S+)') { $inside = ($Matches[1] -eq $version); continue }
+              if ($inside) { $changes += $line }
+            }
+            $changes = @(($changes -join "`n").Trim())
+            if ($changes[0]) { $changes = @("## What's new", '') + $changes + @('') } else { $changes = @() }
+          }
+          @($changes) + @(
+            'Download **Moggtify.exe** below, run it and click **Install**. Already on 1.2.0 or later? Moggtify updates itself.'
             ''
             'Windows SmartScreen may warn because the exe is not code-signed: click **More info**, then **Run anyway**.'
             ''

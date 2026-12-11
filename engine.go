@@ -443,9 +443,14 @@ func configArgs(cfg Config, currentExt, currentApps []string, currentTheme strin
 	for id, on := range cfg.Extensions {
 		exts[id] = on
 	}
-	exts[extrasFile] = true // the Moggtify hub ships with every install
+	exts[extrasFile] = true // the Moggtify runtime ships with every install
 	want("extensions", exts, currentExt)
-	want("custom_apps", cfg.Apps, currentApps)
+	apps := map[string]bool{}
+	for id, on := range cfg.Apps {
+		apps[id] = on
+	}
+	apps[pageApp] = true // the Moggtify page, next to the Marketplace
+	want("custom_apps", apps, currentApps)
 	args = append(args, "inject_css", "1", "replace_colors", "1", "inject_theme_js", "1", "check_spicetify_update", "0")
 	if currentTheme == "" || currentTheme == "SpicetifyDefault" {
 		// The Marketplace needs a placeholder theme so it can inject the
@@ -463,11 +468,7 @@ func writeEngineConfig(cfg Config) error {
 			return err
 		}
 	}
-	extDir := filepath.Join(spiceUserData(), "Extensions")
-	if err := os.MkdirAll(extDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(extDir, extrasFile), buildExtras(cfg), 0o644); err != nil {
+	if err := writeRuntimeFiles(cfg); err != nil {
 		return err
 	}
 	ini := readSpiceConfig()
@@ -478,6 +479,62 @@ func writeEngineConfig(cfg Config) error {
 	// No -q here: config has no prompts and -q would hide its warnings.
 	_, err := runSpice(args...)
 	return err
+}
+
+// writeRuntimeFiles puts moggtify.js and the Moggtify page app into
+// Spicetify's folders. The next apply (or hotSwapRuntime) takes them to
+// Spotify.
+func writeRuntimeFiles(cfg Config) error {
+	extDir := filepath.Join(spiceUserData(), "Extensions")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(extDir, extrasFile), buildExtras(cfg)); err != nil {
+		return err
+	}
+	appDir := filepath.Join(spiceUserData(), "CustomApps", pageApp)
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		return err
+	}
+	for _, f := range []string{"manifest.json", "index.js"} {
+		b, err := assets.ReadFile("runtime/app/" + f)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(filepath.Join(appDir, f), b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeFileAtomic(p string, b []byte) error {
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	os.Remove(p)
+	return os.Rename(tmp, p)
+}
+
+// removeRuntimeFiles takes Moggtify out of an engine that stays installed
+// (one the user had before Moggtify), so their own `spicetify apply` doesn't
+// bring Moggtify back.
+func removeRuntimeFiles() {
+	if spiceExe() != "" && exists(spiceConfigFile()) {
+		args := []string{"config"}
+		if contains(spiceList("extensions"), extrasFile) {
+			args = append(args, "extensions", extrasFile+"-")
+		}
+		if contains(spiceList("custom_apps"), pageApp) {
+			args = append(args, "custom_apps", pageApp+"-")
+		}
+		if len(args) > 1 {
+			_, _ = runSpice(args...)
+		}
+	}
+	_ = os.Remove(filepath.Join(spiceUserData(), "Extensions", extrasFile))
+	_ = removeAll(filepath.Join(spiceUserData(), "CustomApps", pageApp))
 }
 
 /* ---------------------------------------------------------------------- */

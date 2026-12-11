@@ -46,11 +46,81 @@
       getProgress: () => data.positionAsOfTimestamp, getDuration: () => data.item.duration.milliseconds,
       isPlaying: () => !data.isPaused,
     },
-    Platform: { History: { push(p) { console.log("[mock] navigate", p); document.title = "navigated " + p; }, listen() {} } },
+    Platform: { History: { push(p) { navigate(p); }, goBack() { navigate("/"); }, listen() {}, location: { pathname: "/" } } },
+    Config: { version: "2.42.0", custom_apps: ["marketplace", "lyrics-plus", "moggtify"], extensions: ["moggtify.js"] },
     showNotification(t) { console.log("[mock] notification", t); },
     PopupModal: { display() {}, hide() {} },
     LocalStorage: { get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
   });
+
+  // Routes: "/moggtify" mounts the Moggtify page into the main view, the way
+  // the custom app (runtime/app/index.js) does in Spotify.
+  let host = null, stash = null;
+  function navigate(p) {
+    console.log("[mock] navigate", p);
+    S.Platform.History.location.pathname = p;
+    const main = document.querySelector(".Root__main-view");
+    const M = window.Moggtify;
+    if (host) { if (M) M.page.unmount(host); host.remove(); host = null; if (stash) { main.append(...stash); stash = null; } main.classList.remove("app"); }
+    document.querySelectorAll("[data-route]").forEach((b) => b.classList.toggle("on", b.dataset.route === p));
+    if (p === "/moggtify" && main && M) {
+      stash = Array.from(main.childNodes);
+      stash.forEach((n) => n.remove());
+      host = document.createElement("div");
+      host.className = "mogg-page-host";
+      main.classList.add("app");
+      main.append(host);
+      M.page.mount(host);
+    } else if (p !== "/") document.title = "navigated " + p;
+  }
+
+  // ?upd=<scenario> fakes the background helper (bridge) or, with a "gh-"
+  // prefix, GitHub only: available | downloading | ready | restart | error |
+  // whatsnew | uptodate
+  const q = new URLSearchParams(location.search);
+  const upd = q.get("upd");
+  if (upd) {
+    const viaBridge = !upd.startsWith("gh-");
+    const scenario = upd.replace(/^gh-/, "");
+    if (viaBridge) {
+      let cfg;
+      Object.defineProperty(window, "__MOGG_CONFIG", { configurable: true, get: () => cfg, set: (v) => { cfg = Object.assign(v || {}, { bridge: { token: "preview", ports: [47861] } }); } });
+    }
+    if (scenario === "whatsnew") localStorage.setItem("moggtify:seen", JSON.stringify("1.1.0"));
+    else localStorage.setItem("moggtify:seen", JSON.stringify("1.2.0"));
+    localStorage.removeItem("moggtify:update-snooze");
+    localStorage.removeItem("moggtify:update");
+    const ver = scenario === "whatsnew" || scenario === "uptodate" ? "1.2.0" : "1.3.0";
+    const notes = "## What's new\n- Moggtify updates itself straight from GitHub releases\n- Its own page, right next to the Marketplace\n- Starts faster and does less in the background\n* Cleaner hub by @caedesdev in https://github.com/caedesdev/moggtify/pull/2\n";
+    const rel = { version: ver, tag: "v" + ver, notes, url: "https://github.com/caedesdev/moggtify/releases/tag/v" + ver };
+    const st = { state: "available", current: "1.2.0", latest: rel, progress: 0, mode: q.get("mode") || "notify", pendingApply: false, checked: Date.now() - 12 * 60000 };
+    if (scenario === "ready" || scenario === "restart") { st.current = "1.3.0"; st.state = "uptodate"; st.pendingApply = scenario === "restart"; }
+    if (scenario === "downloading") { st.state = "downloading"; st.progress = 0.42; }
+    if (scenario === "uptodate" || scenario === "whatsnew") st.state = "uptodate";
+    if (scenario === "error") { st.state = "error"; st.error = "the download doesn't match the release's checksum, so it was thrown away – try again"; }
+    const json = (o) => new Response(JSON.stringify(o), { headers: { "Content-Type": "application/json" } });
+    const realFetch = window.fetch.bind(window);
+    window.__mockUpdate = st;
+    window.fetch = async (url, opts = {}) => {
+      url = String(url);
+      if (url.startsWith("http://127.0.0.1")) {
+        if (!viaBridge) throw new TypeError("Failed to fetch");
+        const path = new URL(url).pathname;
+        if (path === "/v1/update") {
+          st.state = "downloading"; st.progress = 0;
+          const t = setInterval(() => {
+            st.progress = Math.min(1, st.progress + 0.12);
+            if (st.progress >= 1) { clearInterval(t); st.state = "installing"; setTimeout(() => { st.current = "1.3.0"; st.state = "uptodate"; }, 2500); }
+          }, 400);
+        }
+        if (path === "/v1/mode") st.mode = JSON.parse(opts.body).mode;
+        if (path === "/v1/check") { st.state = "checking"; setTimeout(() => { st.state = st.current === rel.version ? "uptodate" : "available"; st.checked = Date.now(); }, 1200); }
+        return json({ ok: true, status: st });
+      }
+      if (url.includes("api.github.com")) return json({ tag_name: rel.tag, body: notes, html_url: rel.url });
+      return realFetch(url, opts);
+    };
+  }
 
   // Topbar appears a bit after load, like in the real client.
   setTimeout(() => {

@@ -164,8 +164,10 @@ func uninstallApp(p progressFn) error {
 		removeEngine()
 		p("engine", "done", "removed")
 	} else {
+		removeRuntimeFiles()
 		p("engine", "done", "kept – it was there before Moggtify")
 	}
+	_ = removeAll(updateDir())
 
 	p("app", "run", "")
 	_ = setAutostart(false)

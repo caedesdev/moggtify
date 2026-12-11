@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,7 +13,7 @@ import (
 
 const (
 	AppName    = "Moggtify"
-	AppVersion = "1.1.0"
+	AppVersion = "1.2.0"
 	RepoURL    = "https://github.com/caedesdev/moggtify"
 )
 
@@ -50,6 +52,49 @@ type Config struct {
 	Patched     bool            `json:"patched"`     // user wants Spotify modded
 	EngineOwned bool            `json:"engineOwned"` // we installed Spicetify ourselves
 	Rev         int64           `json:"rev"`
+
+	// Updates of Moggtify itself (GitHub releases).
+	UpdateMode   string        `json:"updateMode"`             // auto | notify | off
+	BridgeToken  string        `json:"bridgeToken"`            // shared secret between Spotify and the helper
+	PendingApply bool          `json:"pendingApply,omitempty"` // a new runtime is live, Spotify needs one full apply
+	LastUpdate   *UpdateRecord `json:"lastUpdate,omitempty"`
+}
+
+// UpdateRecord remembers the last self-update so Spotify can say what's new,
+// or why it failed.
+type UpdateRecord struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	At    int64  `json:"at"`
+	Error string `json:"error,omitempty"`
+}
+
+const (
+	UpdateAuto   = "auto"   // download and install new releases on their own
+	UpdateNotify = "notify" // only say that a new release is out
+	UpdateOff    = "off"    // never check
+)
+
+func normalizeUpdateMode(m string) string {
+	switch m {
+	case UpdateNotify, UpdateOff:
+		return m
+	}
+	return UpdateAuto
+}
+
+// ensureBridgeToken gives the config a random token once. It returns true
+// when it created one, so the caller knows to save the config.
+func ensureBridgeToken(cfg *Config) bool {
+	if len(cfg.BridgeToken) >= 32 {
+		return false
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return false
+	}
+	cfg.BridgeToken = hex.EncodeToString(b)
+	return true
 }
 
 func defaultConfig() Config {
@@ -59,6 +104,7 @@ func defaultConfig() Config {
 		Extras:      map[string]bool{},
 		AutoReapply: true,
 		Rev:         time.Now().UnixMilli(),
+		UpdateMode:  UpdateAuto,
 	}
 	for _, e := range bundledExtensions {
 		cfg.Extensions[e.ID] = e.Default
@@ -98,6 +144,10 @@ func loadConfig() Config {
 	if saved.Rev != 0 {
 		cfg.Rev = saved.Rev
 	}
+	cfg.UpdateMode = normalizeUpdateMode(saved.UpdateMode)
+	cfg.BridgeToken = saved.BridgeToken
+	cfg.PendingApply = saved.PendingApply
+	cfg.LastUpdate = saved.LastUpdate
 	cfg.Apps["marketplace"] = true // the Marketplace is the point of the whole thing
 	return cfg
 }

@@ -4,11 +4,13 @@
  * Query parameters:
  *   state = fresh | installed | outdated | inactive | nospotify | store   (default: fresh)
  *   mode  = uninstall            → window opened from Windows "Apps" settings
- *   click = install,confirm      → after boot, clicks [data-action="install"],
+ *   click = install,confirm      → after boot, clicks [data-action="install"] ("update" = the update pill),
  *                                   then [data-confirm] (comma separated, 400 ms apart)
  *   hold  = <stepId>             → the running operation stops at this step (to capture "running")
  *   fail  = <stepId>             → the running operation fails at this step
  *   speed = <ms per step>        → default 450
+ *   release = <version>          → mogg_check_update reports this newer release (e.g. 1.3.0)
+ *   umode = auto | notify | off  → update mode in the state (default auto)
  */
 (function () {
   // Make script errors visible in screenshots (preview builds only).
@@ -45,12 +47,18 @@
     ],
   };
   steps.repair = steps.install.slice(1);
+  steps.update = [
+    { id: "download", label: "Download the new version" },
+    { id: "verify", label: "Check the download" },
+    { id: "handover", label: "Install and restart Moggtify" },
+  ];
 
-  const details = { detect: "Spotify 1.3.10.2586", engine: "v2.46.7", market: "latest" };
+  const details = { detect: "Spotify 1.3.10.2586", engine: "v2.46.7", market: "latest", download: "v" + (q.get("release") || "1.3.0"), verify: "SHA-256 ok" };
 
   function makeState() {
     const s = {
-      version: "1.1.0",
+      version: "1.2.0",
+      updateMode: q.get("umode") || "auto",
       mode: q.get("mode") || "",
       spotify: { found: true, store: false, dir: "", exe: "", version: "1.3.10.2586", running: true, status: "clean" },
       installed: false,
@@ -118,16 +126,22 @@
     state.installed = false; state.active = false; state.spotify.status = "clean";
     state.engine = { installed: false, marketplace: false }; state.config.patched = false;
   });
+  window.mogg_check_update = () => {
+    const v = q.get("release");
+    setTimeout(() => fire("update", v ? { available: true, release: { version: v, tag: "v" + v, notes: "", url: "" } } : { available: false }), 300);
+  };
+  window.mogg_update = () => simulate("update", () => {});
+  window.mogg_update_mode = async (m) => { state.updateMode = m; state.config.updateMode = m; return snap(); };
   window.mogg_open = async (kind) => console.log("[mock] open", kind);
   window.mogg_quit = async () => console.log("[mock] quit");
 
   const clicks = (q.get("click") || "").split(",").filter(Boolean);
   if (clicks.length) {
     window.addEventListener("load", () => {
-      let delay = 700;
+      let delay = clicks[0] === "update" ? 2200 : 700;
       for (const c of clicks) {
         setTimeout(() => {
-          const el = c === "confirm" ? document.querySelector("[data-confirm]") : document.querySelector(`[data-action="${c}"]`);
+          const el = c === "confirm" ? document.querySelector("[data-confirm]") : c === "update" ? document.querySelector("#upd:not([hidden])") : document.querySelector(`[data-action="${c}"]`);
           if (el) el.click(); else console.warn("[mock] nothing to click for", c);
         }, delay);
         delay += 400;

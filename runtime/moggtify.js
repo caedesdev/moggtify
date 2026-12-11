@@ -1,8 +1,8 @@
 /*!
  * Moggtify for Spotify – runtime
- * Loaded by Spicetify as an extension. Adds the Moggtify button next to the
- * profile picture, the Moggtify Hub (designs, extras, installed, about), the
- * design engine, player helpers and the extras system.
+ * Loaded by Spicetify as an extension. Draws the Moggtify page (its icon sits
+ * in Spotify's top bar next to the Marketplace), runs the design engine, the
+ * player helpers, the extras and the update notifier.
  */
 (function () {
   "use strict";
@@ -64,6 +64,7 @@
           try { fn(data); } catch (e) { warn("listener error", evt, e); }
         }
       },
+      count(evt) { return map.has(evt) ? map.get(evt).size : 0; },
     };
   }
   const bus = createEmitter();
@@ -182,10 +183,13 @@
     layers: P('<path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5" opacity=".5"/>'),
     volume: P('<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>'),
     broom: P('<path d="M14.5 3.5 20.5 9.5M12 6l6 6M10.5 7.5l6 6-3.5 7-9.5-9.5z"/><path d="m7 15 2 2"/>'),
+    update: P('<path d="M12 4v10.5M7.5 10l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>', 'stroke-width="2.1"'),
+    refresh: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>', 'stroke-width="2.1"'),
+    rocket: P('<path d="M12.5 15.5 8.5 11.5c1.6-4.3 4.7-7.2 10-7.5-.3 5.3-3.2 8.4-7.5 10z"/><path d="M9.5 12.5 6 12l2.5-3.5h3M11.5 14.5l.5 3.5 3.5-2.5v-3"/><path d="M6.5 15.5c-1.5.5-2 2-2 4 2 0 3.5-.5 4-2"/>'),
   };
-  // 16px top-bar mark: rounded square + M, drawn with currentColor so it
-  // follows Spotify's own button colors (subdued → white on hover).
-  const ICON_TOPBAR = '<svg role="img" height="16" width="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="1.25" y="1.25" width="13.5" height="13.5" rx="4.25" stroke-width="1.5"/><path d="M5.1 10.9V5.7L8 8.4l2.9-2.7v5.2" stroke-width="1.6"/></svg>';
+  // 16px mark for Spotify's profile menu (only used while the Moggtify page
+  // isn't registered yet, e.g. right after an update, before a restart).
+  const ICON_MENU = '<svg role="img" height="16" width="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5a8.5 8.5 0 0 0 0 17c1.1 0 1.8-.8 1.8-1.8 0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3.1h2.1c2.1 0 3.8-1.8 3.8-4 0-3.7-3.8-6.9-8.5-6.9z"/></svg>';
 
   /* ------------------------------------------------------------------ */
   /* State (lives in Spotify's localStorage, survives restarts)          */
@@ -939,6 +943,7 @@
   setStyle("anim", ACCENT_ANIM_CSS);
   renderDesign();
 
+  let playerEvents = false;
   async function bindSpicetifyPlayer() {
     for (let i = 0; i < 200; i++) {
       const SP = spicePlayer();
@@ -946,6 +951,7 @@
         try {
           SP.addEventListener("songchange", () => setTimeout(checkPlayer, 0));
           SP.addEventListener("onplaypause", () => setTimeout(checkPlayer, 0));
+          playerEvents = true;
         } catch (e) { warn("player events", e); }
         return;
       }
@@ -1065,87 +1071,37 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Top-bar button (next to the profile picture)                        */
+  /* Navigation – the Moggtify page sits next to the Marketplace         */
   /* ------------------------------------------------------------------ */
+  // The loader registers a tiny custom app ("moggtify"), so Spotify shows a
+  // Moggtify icon in its top bar right beside the Marketplace and gives us a
+  // route. The app only calls M.page.mount(); everything is drawn here. When
+  // the app isn't registered yet (right after an update, before Spotify has
+  // restarted) the same view opens as a dialog instead.
 
-  const CLUSTER = ".main-globalNav-contentRight > .main-actionButtons, .main-actionButtons";
-  const Topbar = {
-    btn: null, node: null, cluster: null, obs: null, since: Date.now(),
-    ensure() {
-      const S = spice();
-      if (!this.btn && S && S.Topbar && typeof S.Topbar.Button === "function") {
-        try {
-          const b = new S.Topbar.Button("Moggtify", ICON_TOPBAR, () => hub.toggle(), false, true);
-          if (this.node && this.node !== b.element) this.node.remove(); // retire the fallback
-          this.btn = b;
-          this.node = b.element;
-          this.decorate(this.node, b.button || this.node.querySelector("button"));
-        } catch (e) { warn("topbar button", e); }
-      }
-      // No Spicetify.Topbar after a while → our own equivalent button.
-      if (!this.node && Date.now() - this.since > 4000) this.node = this.fallback();
-      if (this.node) this.place();
-      for (const n of $$('[data-moggtify="topbar"]')) if (n !== this.node) n.remove();
-    },
-    decorate(node, button) {
-      node.dataset.moggtify = "topbar";
-      node.classList.add("mogg-topbar");
-      if (button) {
-        button.setAttribute("aria-haspopup", "dialog");
-        button.setAttribute("aria-expanded", String(hub.isOpen()));
-        if (!button.getAttribute("title") && !(spice() && spice().Tippy)) button.setAttribute("title", "Moggtify");
-      }
-    },
-    fallback() {
-      const like = $(".main-actionButtons .main-actionButtons-button") || $(".main-actionButtons button");
-      const button = el("button", {
-        type: "button", class: like ? like.className : "mogg-topbar-fallback",
-        "aria-label": "Moggtify", title: "Moggtify", html: ICON_TOPBAR, onclick: () => hub.toggle(),
-      });
-      const node = el("div", { class: "spicetify-topbar-button" }, button);
-      this.decorate(node, button);
-      return node;
-    },
-    // Last element of the action-button cluster = directly left of the avatar.
-    place() {
-      const node = this.node;
-      const cluster = $(CLUSTER);
-      if (cluster) {
-        if (node.parentNode !== cluster || cluster.lastElementChild !== node) cluster.appendChild(node);
-        this.watch(cluster);
-        return;
-      }
-      const avatar = $('[data-testid="user-widget-link"]');
-      if (!avatar) return;
-      let box = avatar;
-      while (box.parentElement && box.parentElement !== document.body && box.parentElement.childElementCount === 1) box = box.parentElement;
-      if (box.parentElement && node.nextElementSibling !== box) box.parentElement.insertBefore(node, box);
-    },
-    // Spicetify re-prepends its buttons on every navigation and React may
-    // re-render the cluster; move ours back before the next paint.
-    watch(cluster) {
-      if (this.cluster === cluster || typeof MutationObserver !== "function") return;
-      if (this.obs) this.obs.disconnect();
-      this.cluster = cluster;
-      let moves = 0, windowStart = Date.now();
-      this.obs = new MutationObserver(() => {
-        const node = this.node;
-        if (!node || !cluster.isConnected || (node.parentNode === cluster && cluster.lastElementChild === node)) return;
-        // Never fight another script that also wants the last slot.
-        if (Date.now() - windowStart > 2000) { windowStart = Date.now(); moves = 0; }
-        if (++moves > 12) { this.obs.disconnect(); return; }
-        cluster.appendChild(node);
-      });
-      this.obs.observe(cluster, { childList: true });
-    },
-    setActive(on) {
-      if (!this.node) return;
-      this.node.classList.toggle("mogg-on", !!on);
-      const b = this.node.querySelector("button");
-      if (b) b.setAttribute("aria-expanded", String(!!on));
-    },
-    button() { const b = this.node && this.node.querySelector("button"); return b && b.isConnected ? b : null; },
-  };
+  const PAGE = typeof CFG.page === "string" && /^\/[a-z0-9-]+$/.test(CFG.page) ? CFG.page : "/moggtify";
+  const history = () => { const S = spice(); return (S && S.Platform && S.Platform.History) || null; };
+  function navigate(path) {
+    const H = history();
+    return !!(H && typeof H.push === "function" && tryCall(() => H.push(path)));
+  }
+  let pageSeen = false;
+  function pageAvailable() {
+    if (pageSeen) return true;
+    const S = spice();
+    const apps = S && S.Config && S.Config.custom_apps;
+    return Array.isArray(apps) && apps.includes(PAGE.slice(1)) && !!history();
+  }
+
+  // Fallback entry in the profile menu, only while the page isn't there.
+  let menuDone = false;
+  function ensureMenuEntry() {
+    if (menuDone || pageAvailable()) { menuDone = true; return; }
+    const S = spice();
+    if (!S || !S.Menu || typeof S.Menu.Item !== "function") return;
+    menuDone = true;
+    try { new S.Menu.Item("Moggtify", false, () => hub.open(), ICON_MENU).register(); } catch (e) { warn("menu", e); }
+  }
 
   /* ------------------------------------------------------------------ */
   /* The Moggtify Hub                                                    */
@@ -1489,10 +1445,8 @@
   }
 
   function openMarketplace() {
-    const S = spice();
-    const H = S && S.Platform && S.Platform.History;
     hub.close();
-    if (H && typeof H.push === "function" && tryCall(() => H.push("/marketplace"))) return;
+    if (navigate("/marketplace")) return;
     toast("The Marketplace isn't available right now. Run Repair in the Moggtify app.");
   }
 
@@ -1505,9 +1459,9 @@
         it.tip ? el("div", { class: "mogg-tip" }, el("span", { html: ICONS.tip }), el("span", null, it.tip)) : null));
   }
 
-  function renderInstalledTab() {
+  function renderMarketplaceTab() {
     const exts = Array.isArray(CFG.extensions) ? CFG.extensions : [];
-    const apps = Array.isArray(CFG.apps) ? CFG.apps : [];
+    const apps = (Array.isArray(CFG.apps) ? CFG.apps : []).filter((a) => a && a.id !== "marketplace");
     const group = (title, items) => el("section", { class: "mogg-sec" },
       el("div", { class: "mogg-sec-head" }, el("h3", null, title, el("span", null, String(items.length)))),
       items.length ? el("div", { class: "mogg-cards" }, items.map(catalogCard)) : el("p", { class: "mogg-empty" }, "Nothing here yet."));
@@ -1516,171 +1470,621 @@
         el("span", { class: "mogg-hero-ico", html: ICONS.store }),
         el("div", { class: "txt" },
           el("h3", null, "Marketplace"),
-          el("p", null, "Community themes, extensions, snippets and apps. Browse and install them right inside Spotify.")),
+          el("p", null, "Thousands of community themes, extensions, snippets and apps. One click installs them, right here in Spotify.")),
         el("button", { type: "button", class: "mogg-btn primary", onclick: openMarketplace }, "Open Marketplace", el("span", { class: "i", html: ICONS.arrow }))),
-      group("Extensions", exts),
-      group("Apps", apps));
+      group("Active extensions", exts),
+      group("Apps in your top bar", apps));
     return { node };
   }
 
-  function renderAboutTab() {
+  /* ------------------------------------------------------------------ */
+  /* Updates – new Moggtify releases from GitHub                         */
+  /* ------------------------------------------------------------------ */
+  // The background helper (Moggtify.exe --background) checks GitHub, installs
+  // updates and can restart Spotify; we talk to it over the local bridge.
+  // Without the helper we ask GitHub ourselves and offer the download.
+
+  const UPD_KEY = "moggtify:update";
+  const BRIDGE = CFG.bridge && typeof CFG.bridge.token === "string" && CFG.bridge.token ? CFG.bridge : null;
+  const RELEASES = typeof CFG.releases === "string" && /^https:\/\//.test(CFG.releases) ? CFG.releases : "";
+  const DOWNLOAD = typeof CFG.download === "string" && /^https:\/\//.test(CFG.download) ? CFG.download : "";
+  const REPO = typeof CFG.repo === "string" && /^https:\/\//.test(CFG.repo) ? CFG.repo : "";
+
+  function semver(v) { const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(v || "")); return m ? [+m[1], +m[2], +m[3]] : null; }
+  function newer(a, b) {
+    const x = semver(a), y = semver(b);
+    if (!x || !y) return false;
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+    return false;
+  }
+  // Release notes → a few plain bullet lines (GitHub's generated "by @x in
+  // https://…" tails and markdown removed).
+  function noteLines(md, max) {
+    const out = [];
+    for (const raw of String(md || "").split("\n")) {
+      const m = /^\s*[-*•]\s+(.+)$/.exec(raw);
+      if (!m) continue;
+      const t = m[1]
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/\s+by @[\w-]+ in https?:\/\/\S+$/i, "")
+        .replace(/https?:\/\/\S+/g, "")
+        .replace(/[*_`]/g, "")
+        .trim();
+      if (t) out.push(t);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+  function openExternal(url) {
+    if (!/^https:\/\//.test(String(url || ""))) return;
+    const a = el("a", { href: url, target: "_blank", rel: "noopener noreferrer", style: { display: "none" } });
+    document.body.append(a); a.click(); a.remove();
+  }
+
+  const Updates = {
+    via: "",        // "bridge" | "github" | ""
+    st: null,       // status from the helper
+    gh: null,       // newest release straight from GitHub (fallback)
+    port: 0,
+    misses: 0,
+    action: "",     // what the user started here: update | restart | check
+    actionError: "",
+    timer: 0,
+    sig: "",
+
+    async bridge(path, post, body) {
+      if (!BRIDGE) throw new Error("no helper");
+      const ports = this.port ? [this.port] : (Array.isArray(BRIDGE.ports) && BRIDGE.ports.length ? BRIDGE.ports : [47861]);
+      let last = null;
+      for (const p of ports) {
+        const ctl = typeof AbortController === "function" ? new AbortController() : null;
+        const t = setTimeout(() => ctl && ctl.abort(), 3500);
+        try {
+          const headers = { "X-Moggtify-Token": BRIDGE.token };
+          if (body) headers["Content-Type"] = "application/json";
+          const res = await fetch("http://127.0.0.1:" + p + path, {
+            method: post ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined,
+            cache: "no-store", signal: ctl ? ctl.signal : undefined,
+          });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const j = await res.json();
+          this.port = p;
+          if (j && j.status) this.st = j.status;
+          this.via = "bridge";
+          this.misses = 0;
+          if (j && j.ok === false) throw new Error(j.error || "The Moggtify helper said no.");
+          return j;
+        } catch (e) { last = e; } finally { clearTimeout(t); }
+      }
+      this.port = 0;
+      throw last || new Error("unreachable");
+    },
+
+    async github(force) {
+      if (!RELEASES) return null;
+      const cache = readJSON(UPD_KEY) || {};
+      if (!force && cache.gh && Date.now() - (cache.at || 0) < 6 * 3600e3) { this.gh = cache.gh; return this.gh; }
+      const res = await fetch(RELEASES, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" });
+      if (!res.ok) throw new Error("GitHub answered " + res.status);
+      const j = await res.json();
+      const v = semver(j && j.tag_name);
+      if (!v || j.draft || j.prerelease) { this.gh = null; return null; }
+      this.gh = { version: v.join("."), notes: String(j.body || "").slice(0, 4000), url: String(j.html_url || "") };
+      writeJSON(UPD_KEY, Object.assign(cache, { gh: this.gh, at: Date.now() }));
+      return this.gh;
+    },
+
+    // One snapshot for the UI.
+    info() {
+      const st = this.via === "bridge" ? this.st : null;
+      const rel = (st && st.latest) || this.gh || null;
+      const helperVersion = st && st.current;
+      // The helper already runs a newer Moggtify than this page: installed,
+      // waiting for a reload (or a restart, when Spotify needs a full apply).
+      const installed = !!helperVersion && newer(helperVersion, VERSION);
+      const available = !installed && !!rel && newer(rel.version, VERSION);
+      let state = st ? st.state : (available ? "available" : "idle");
+      if (installed) state = "ready";
+      if (this.action === "update" && state !== "ready" && !this.actionError && !st) state = "installing";
+      if (this.actionError) state = "error";
+      const lu = st && st.lastUpdate;
+      return {
+        via: this.via, state, installed, available,
+        version: installed ? helperVersion : rel ? rel.version : "",
+        notes: rel && (!installed || rel.version === helperVersion) ? rel.notes || "" : "",
+        url: (rel && rel.url) || (REPO ? REPO + "/releases/latest" : ""),
+        progress: st ? Math.max(0, Math.min(1, +st.progress || 0)) : 0,
+        error: this.actionError || (st && st.state === "error" ? st.error || "" : "") || (lu && lu.error && lu.to === (rel && rel.version) ? lu.error : ""),
+        mode: st ? st.mode || "auto" : "",
+        pendingApply: !!(st && st.pendingApply),
+        checked: st ? st.checked || 0 : ((readJSON(UPD_KEY) || {}).at || 0),
+      };
+    },
+
+    changed() {
+      const i = this.info();
+      const sig = JSON.stringify([i.via, i.state, i.version, Math.round(i.progress * 50), i.error, i.mode, i.pendingApply, i.checked]);
+      if (sig === this.sig) return;
+      this.sig = sig;
+      bus.emit("updatechange", i);
+    },
+
+    schedule(ms) { clearTimeout(this.timer); this.timer = setTimeout(() => this.poll(), ms); },
+
+    async poll() {
+      clearTimeout(this.timer);
+      let busy = false;
+      if (BRIDGE) {
+        try {
+          await this.bridge("/v1/status");
+          busy = ["checking", "downloading", "installing"].includes(this.st && this.st.state);
+        } catch (_) {
+          this.misses++;
+          // The helper restarts during an update: keep asking for a while.
+          const handover = this.st && ["downloading", "installing"].includes(this.st.state);
+          if (handover && this.misses < 90) { this.changed(); this.schedule(2000); return; }
+          if (this.via === "bridge" && this.misses < 3) { this.schedule(5000); return; }
+          this.via = "";
+        }
+      }
+      if (this.via !== "bridge") {
+        try { await this.github(false); this.via = "github"; } catch (_) { /* offline – try later */ }
+      }
+      if (this.action === "update" && this.info().state === "ready") this.action = "";
+      this.changed();
+      const hidden = document.hidden;
+      this.schedule(busy || this.action ? 1500 : this.via === "bridge" ? (hidden ? 300e3 : 60e3) : 15 * 60e3);
+    },
+
+    async check() {
+      this.action = "check"; this.actionError = ""; this.changed();
+      try {
+        if (BRIDGE && this.via !== "github") { try { await this.bridge("/v1/check", true); } catch (_) { await this.github(true); this.via = "github"; } }
+        else { await this.github(true); this.via = "github"; }
+      } catch (e) { this.actionError = "Couldn't reach GitHub. Check your connection and try again."; }
+      this.action = "";
+      this.changed();
+      this.schedule(1500);
+    },
+
+    async update() {
+      const i = this.info();
+      this.actionError = "";
+      if (i.via !== "bridge") { openExternal(DOWNLOAD || i.url); toast("Downloading the new Moggtify – run it and click Install."); return; }
+      this.action = "update"; this.changed();
+      try { await this.bridge("/v1/update", true); }
+      catch (e) { this.action = ""; this.actionError = "The Moggtify helper didn't answer. Download the update instead, or open the Moggtify app."; }
+      this.changed();
+      this.schedule(800);
+    },
+
+    async setMode(mode) {
+      try { await this.bridge("/v1/mode", true, { mode }); toast(mode === "auto" ? "Updates install on their own" : mode === "notify" ? "You'll be asked before updates install" : "Update checks are off"); }
+      catch (_) { toast("Couldn't change that – the Moggtify helper isn't running."); }
+      this.changed();
+    },
+
+    async restart() {
+      this.action = "restart"; this.changed();
+      try { await this.bridge("/v1/restart", true); toast("Spotify restarts in a moment …"); }
+      catch (_) { this.action = ""; this.changed(); location.reload(); }
+    },
+
+    start() {
+      // After an update: say what's new, once.
+      const seen = readJSON("moggtify:seen");
+      writeJSON("moggtify:seen", VERSION);
+      if (seen && seen !== VERSION && newer(VERSION, seen)) Notifier.whatsNew(seen);
+      this.poll();
+      document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - (this.lastVisible || 0) > 30e3) { this.lastVisible = Date.now(); this.poll(); } });
+    },
+  };
+
+  /* ---- the update card, top right ---- */
+
+  const SNOOZE_KEY = "moggtify:update-snooze";
+  const Notifier = {
+    node: null, shown: "", wn: null, hideT: 0,
+    snoozed(v) { const s = readJSON(SNOOZE_KEY); return !!(s && s.v === v && Date.now() < s.until); },
+    snooze(v) { writeJSON(SNOOZE_KEY, { v, until: Date.now() + 24 * 3600e3 }); this.hide(); },
+
+    mount() {
+      if (this.node && this.node.isConnected) return this.node;
+      if (!document.body) return null;
+      setStyle("notify", NOTIFY_CSS);
+      this.node = el("div", { class: "mogg-ui mogg-upd", role: "status", "aria-live": "polite", "data-state": "hidden" });
+      document.body.append(this.node);
+      return this.node;
+    },
+    hide() {
+      clearTimeout(this.hideT);
+      const n = this.node;
+      if (!n || n.dataset.state === "hidden") return;
+      n.dataset.state = "leaving";
+      this.shown = "";
+      setTimeout(() => { if (n.dataset.state === "leaving") n.dataset.state = "hidden"; }, reducedMotion() ? 0 : 320);
+    },
+    // Draws one card: {key, tone, title, text, bullets, progress, actions}
+    show(c) {
+      const n = this.mount();
+      if (!n) return;
+      clearTimeout(this.hideT);
+      const key = c.key;
+      const fresh = this.shown !== key.split(":")[0];
+      this.shown = key.split(":")[0];
+      n.textContent = "";
+      n.dataset.tone = c.tone || "";
+      const bar = c.progress == null ? null
+        : el("div", { class: "mogg-upd-bar" + (c.progress < 0 ? " busy" : "") }, el("i", { style: c.progress >= 0 ? { width: Math.round(c.progress * 100) + "%" } : null }));
+      n.append(
+        el("span", { class: "mogg-upd-glow", "aria-hidden": "true" }),
+        el("div", { class: "mogg-upd-in" },
+          el("span", { class: "mogg-upd-ico", html: c.icon || ICONS.update }, el("i", { "aria-hidden": "true" })),
+          el("div", { class: "mogg-upd-txt" },
+            el("div", { class: "mogg-upd-eyebrow" }, c.eyebrow || "Moggtify"),
+            el("div", { class: "mogg-upd-title" }, c.title),
+            c.text ? el("div", { class: "mogg-upd-text" }, c.text) : null,
+            c.bullets && c.bullets.length ? el("ul", { class: "mogg-upd-notes" }, c.bullets.map((b) => el("li", null, b))) : null,
+            bar,
+            c.actions && c.actions.length ? el("div", { class: "mogg-upd-acts" }, c.actions.map((a) =>
+              el("button", { type: "button", class: "mogg-upd-btn" + (a.primary ? " primary" : a.link ? " link" : ""), onclick: a.run }, a.label))) : null),
+          c.closable === false ? null : el("button", { type: "button", class: "mogg-upd-x", "aria-label": "Dismiss", html: ICONS.close, onclick: c.onClose || (() => this.hide()) })));
+      if (fresh || n.dataset.state !== "shown") {
+        n.dataset.state = "hidden";
+        void n.offsetWidth;
+      }
+      n.dataset.state = "shown";
+      if (c.timeout) this.hideT = setTimeout(() => this.hide(), c.timeout);
+    },
+
+    render(i) {
+      if (this.wn && !["available", "downloading", "installing", "ready", "error"].includes(i.state)) return; // keep "what's new" up
+      const v = i.version ? "v" + i.version : "";
+      const notesBtn = i.url ? { label: "What's new", link: true, run: () => openExternal(i.url) } : null;
+      switch (i.state) {
+        case "available": {
+          if (this.snoozed(i.version) && this.shown !== "available") return;
+          if (i.mode === "auto" && i.via === "bridge") return; // it installs on its own; we show "ready"
+          this.show({
+            key: "available", eyebrow: "Update available", title: "Moggtify " + v + " is here",
+            text: i.via === "bridge" ? "Install it now – your designs and extras stay as they are." : "Download it and run it once – your designs and extras stay as they are.",
+            bullets: noteLines(i.notes, 3),
+            actions: [
+              { label: i.via === "bridge" ? "Update now" : "Download", primary: true, run: () => Updates.update() },
+              { label: "Later", run: () => this.snooze(i.version) },
+              notesBtn,
+            ].filter(Boolean),
+            onClose: () => this.snooze(i.version),
+          });
+          return;
+        }
+        case "checking":
+          if (this.shown === "error" || Updates.action === "check") this.show({ key: "checking", eyebrow: "Updates", title: "Looking for updates …", progress: -1, closable: false });
+          return;
+        case "downloading":
+          this.show({ key: "progress:dl", eyebrow: "Updating", title: "Downloading Moggtify " + v, text: Math.round(i.progress * 100) + "% · Spotify keeps playing", progress: i.progress, closable: false });
+          return;
+        case "installing":
+          this.show({ key: "progress:inst", eyebrow: "Updating", title: "Installing Moggtify " + v, text: "Almost done – this takes a few seconds.", progress: -1, closable: false });
+          return;
+        case "ready": {
+          const restart = i.pendingApply;
+          this.show({
+            key: "ready", tone: "ok", icon: ICONS.rocket, eyebrow: "Update installed", title: "Moggtify " + v + " is ready",
+            text: restart ? "Restart Spotify once to switch it on. It's back in a few seconds." : "Reload Spotify to switch to it. Your music keeps playing.",
+            bullets: noteLines(i.notes, 3),
+            actions: [
+              Updates.action === "restart"
+                ? { label: "Restarting …", primary: true, run: () => {} }
+                : { label: restart ? "Restart Spotify" : "Reload now", primary: true, run: () => (restart ? Updates.restart() : location.reload()) },
+              { label: "Later", run: () => this.hide() },
+              notesBtn,
+            ].filter(Boolean),
+          });
+          return;
+        }
+        case "error":
+          // After a click here, or when an automatic attempt failed (once per version).
+          if (!Updates.actionError && (!i.error || this.snoozed("error:" + i.version))) return;
+          this.show({
+            key: "error", tone: "bad", icon: ICONS.info, eyebrow: "Update failed", title: "That didn't work",
+            text: i.error ? i.error.charAt(0).toUpperCase() + i.error.slice(1) : "Something went wrong while updating.",
+            actions: [
+              i.via === "bridge" ? { label: "Try again", primary: true, run: () => Updates.update() } : null,
+              { label: "Download", primary: i.via !== "bridge", run: () => openExternal(DOWNLOAD || i.url) },
+              { label: "Close", run: () => { Updates.actionError = ""; this.snooze("error:" + i.version); } },
+            ].filter(Boolean),
+            onClose: () => { Updates.actionError = ""; this.snooze("error:" + i.version); },
+          });
+          return;
+        default:
+          if (["progress", "checking", "ready", "error"].includes(this.shown)) {
+            if (this.shown === "checking" && i.state === "uptodate") {
+              this.show({ key: "uptodate", tone: "ok", icon: ICONS.check, eyebrow: "Updates", title: "You're up to date", text: "Moggtify " + VERSION + " is the newest version.", timeout: 3500 });
+            } else this.hide();
+          }
+      }
+    },
+
+    whatsNew(from) {
+      this.wn = from;
+      const finish = () => { this.wn = null; this.hide(); };
+      const draw = (notes, url) => this.show({
+        key: "whatsnew", tone: "ok", icon: ICONS.rocket, eyebrow: "Updated from v" + from, title: "Welcome to Moggtify " + VERSION,
+        text: "Everything's switched on and ready.",
+        bullets: noteLines(notes, 4),
+        actions: [{ label: "Nice", primary: true, run: finish }, url ? { label: "All changes", link: true, run: () => openExternal(url) } : null].filter(Boolean),
+        onClose: finish, timeout: 20000,
+      });
+      draw("", REPO ? REPO + "/releases/latest" : "");
+      // Fill in the notes as soon as we know them.
+      const off = bus.on("updatechange", () => {
+        const rel = (Updates.st && Updates.st.latest) || Updates.gh;
+        if (this.wn && rel && rel.version === VERSION && rel.notes) { off(); draw(rel.notes, rel.url); }
+      });
+      setTimeout(off, 30000);
+    },
+  };
+  bus.on("updatechange", (i) => Notifier.render(i));
+
+  function renderUpdatesTab() {
+    const box = el("div");
     const S = spice();
     const engine = S && S.Config && S.Config.version ? "Spicetify " + S.Config.version : "Spicetify";
-    const repo = typeof CFG.repo === "string" && /^https:\/\//.test(CFG.repo) ? CFG.repo : "";
     const fact = (label, ...value) => el("div", { class: "mogg-fact" }, el("dt", null, label), el("dd", null, ...value));
     const link = (href, text) => el("a", { class: "mogg-link", href, target: "_blank", rel: "noopener noreferrer" }, text, el("span", { class: "i", html: ICONS.external }));
-    const node = el("div", null,
-      el("div", { class: "mogg-about" },
-        el("span", { class: "mogg-badge xl", html: ICONS.m }),
-        el("div", null, el("div", { class: "mogg-word xl" }, "moggtify", el("i", null, ".")), el("p", null, "Spotify, unlocked."))),
-      el("dl", { class: "mogg-facts" },
-        fact("Version", (CFG.version || VERSION)),
-        fact("Open the hub", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")),
-        fact("Source", repo ? link(repo, repo.replace(/^https:\/\/(www\.)?/, "")) : "Open source")),
-      el("div", { class: "mogg-help" },
-        el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.wrench }),
-          el("div", { class: "txt" }, el("div", { class: "nm" }, "Moggtify gone after a Spotify update?"),
-            el("div", { class: "ds" }, "Open the Moggtify app from the Start menu and click ", el("b", null, "Repair"), ". It re-applies everything and restarts Spotify."))),
-        el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.trash }),
-          el("div", { class: "txt" }, el("div", { class: "nm" }, "Want plain Spotify back?"),
-            el("div", { class: "ds" }, "Open the Moggtify app and choose ", el("b", null, "Remove Moggtify"), ". Spotify goes back to exactly how it was.")))),
-      el("p", { class: "mogg-fine" }, "Not affiliated with Spotify."));
-    return { node };
+    const ago = (ms) => {
+      if (!ms) return "not yet";
+      const m = Math.round((Date.now() - ms) / 60000);
+      return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago";
+    };
+
+    function draw() {
+      const i = Updates.info();
+      const helper = i.via === "bridge";
+      box.textContent = "";
+      // Status card
+      let title = "You're up to date", text = "Moggtify " + VERSION + " is the newest version.", tone = "ok", act = null;
+      if (i.state === "ready") { title = "Moggtify " + i.version + " is installed"; text = i.pendingApply ? "Restart Spotify once to switch it on." : "Reload Spotify to switch to it."; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => (i.pendingApply ? Updates.restart() : location.reload()) }, i.pendingApply ? "Restart Spotify" : "Reload now"); }
+      else if (i.state === "downloading" || i.state === "installing") { title = (i.state === "downloading" ? "Downloading " : "Installing ") + "Moggtify " + i.version; text = i.state === "downloading" ? Math.round(i.progress * 100) + "%" : "Almost done …"; tone = "busy"; }
+      else if (i.available) { title = "Moggtify " + i.version + " is available"; text = helper ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, helper ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
+      else if (i.state === "error" && i.error) { title = "The last update didn't work"; text = i.error; tone = "bad"; }
+      else if (i.state === "checking" || Updates.action === "check") { title = "Looking for updates …"; text = "Asking GitHub."; tone = "busy"; }
+      else if (!i.via) { title = "Can't check right now"; text = "GitHub isn't reachable. Moggtify tries again later."; tone = "dim"; }
+      const check = el("button", { type: "button", class: "mogg-btn", disabled: Updates.action === "check" || i.state === "checking", onclick: () => Updates.check() }, el("span", { class: "i", html: ICONS.refresh }), "Check now");
+      box.append(el("div", { class: "mogg-updcard", "data-tone": tone },
+        el("span", { class: "mogg-updcard-ico", html: tone === "ok" ? ICONS.check : ICONS.update }),
+        el("div", { class: "txt" }, el("h3", null, title), el("p", null, text),
+          tone === "busy" ? el("div", { class: "mogg-upd-bar" + (i.state === "downloading" ? "" : " busy") }, el("i", { style: i.state === "downloading" ? { width: Math.round(i.progress * 100) + "%" } : null })) : null),
+        el("div", { class: "acts" }, act, check)));
+
+      const notes = noteLines(i.notes, 8);
+      if (notes.length && (i.available || i.state === "ready")) {
+        box.append(el("section", { class: "mogg-sec" },
+          el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "What's new in " + i.version), el("p", null, i.url ? link(i.url, "Full release notes") : ""))),
+          el("ul", { class: "mogg-notes" }, notes.map((n) => el("li", null, n)))));
+      }
+
+      // Mode
+      const modes = [["auto", "Automatic", "New versions install on their own. You get a note when one is ready."], ["notify", "Ask me", "You get a note and decide when to update."], ["off", "Off", "No update checks at all."]];
+      const seg = el("div", { class: "mogg-seg", role: "radiogroup", "aria-label": "How Moggtify updates" },
+        modes.map(([id, label, hint]) => el("button", { type: "button", role: "radio", class: "mogg-seg-btn", "aria-checked": String(helper && i.mode === id), disabled: !helper, title: hint,
+          onclick: () => Updates.setMode(id).then(draw) }, el("b", null, label), el("small", null, hint))));
+      box.append(el("section", { class: "mogg-sec" },
+        el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "How Moggtify updates"), el("p", null, "Updates come straight from the official GitHub releases and are checked against their SHA-256 checksum."))),
+        seg,
+        helper ? null : el("div", { class: "mogg-note", style: "margin-top:14px" }, el("span", { html: ICONS.info }),
+          el("p", null, el("b", null, "The Moggtify helper isn't running. "), "It installs updates for you. Open the Moggtify app from the Start menu and click ", el("b", null, "Repair"), " to start it again."))));
+
+      // About
+      box.append(el("section", { class: "mogg-sec" },
+        el("div", { class: "mogg-sec-head" }, el("h3", null, "About")),
+        el("dl", { class: "mogg-facts" },
+          fact("Version", "Moggtify " + (CFG.version || VERSION)),
+          fact("Engine", engine),
+          fact("Last check", ago(i.checked)),
+          fact("Shortcut", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")),
+          fact("Source", REPO ? link(REPO, REPO.replace(/^https:\/\/(www\.)?/, "")) : "Open source")),
+        el("div", { class: "mogg-help" },
+          el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.wrench }),
+            el("div", { class: "txt" }, el("div", { class: "nm" }, "Moggtify gone after a Spotify update?"),
+              el("div", { class: "ds" }, "It comes back on its own within a minute. If not, open the Moggtify app and click ", el("b", null, "Repair"), "."))),
+          el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.trash }),
+            el("div", { class: "txt" }, el("div", { class: "nm" }, "Want plain Spotify back?"),
+              el("div", { class: "ds" }, "Open the Moggtify app and choose ", el("b", null, "Remove Moggtify"), ". Spotify goes back to exactly how it was.")))),
+        el("p", { class: "mogg-fine" }, "Not affiliated with Spotify.")));
+    }
+    draw();
+    const off = bus.on("updatechange", draw);
+    return { node: box, update() {}, dispose: off };
   }
 
+  /* ------------------------------------------------------------------ */
+  /* The Moggtify Hub – a page next to the Marketplace (or a dialog)     */
+  /* ------------------------------------------------------------------ */
+
+  const TAB_ALIAS = { installed: "marketplace", about: "updates" };
   const TABS = [
-    { id: "designs", label: "Designs", icon: ICONS.designs, title: "Designs", sub: "Recolor Spotify in one click. Changes apply live and stay after restarts.", render: renderDesignsTab },
-    { id: "studio", label: "Studio", icon: ICONS.studio, title: "Design Studio", sub: "Mix your own design. Two colors are enough – Moggtify builds the rest.", render: renderStudioTab },
-    { id: "extras", label: "Extras", icon: ICONS.extras, title: "Extras", sub: "Small upgrades that run inside Spotify. Switch them on or off any time.", render: renderExtrasTab },
-    { id: "installed", label: "Installed", icon: ICONS.installed, title: "Installed", sub: "What Moggtify set up in Spotify, and where to find it.", render: renderInstalledTab },
-    { id: "about", label: "About", icon: ICONS.about, title: "About", sub: "Version, source and help.", render: renderAboutTab },
+    { id: "designs", label: "Designs", icon: ICONS.designs, sub: "Recolor Spotify in one click. Changes apply live and stay after restarts.", render: renderDesignsTab },
+    { id: "studio", label: "Studio", icon: ICONS.studio, sub: "Mix your own design. Two colors are enough – Moggtify builds the rest.", render: renderStudioTab },
+    { id: "extras", label: "Extras", icon: ICONS.extras, sub: "Small upgrades that run inside Spotify. Switch them on or off any time.", render: renderExtrasTab },
+    { id: "marketplace", label: "Marketplace", icon: ICONS.store, sub: "Community themes, extensions and apps – and what Moggtify set up for you.", render: renderMarketplaceTab },
+    { id: "updates", label: "Updates", icon: ICONS.update, sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
   ];
+  const tabId = (id) => { id = TAB_ALIAS[id] || id; return TABS.some((t) => t.id === id) ? id : null; };
+  const storedTab = () => { try { return tabId(localStorage.getItem(TAB_KEY)); } catch (_) { return null; } };
+
+  // One view, two hosts: the page (custom app) or the dialog fallback.
+  function createHubView(kind, onClose) {
+    const tabButtons = TABS.map((t) => el("button", {
+      type: "button", role: "tab", id: "mogg-tab-" + t.id, class: "mogg-tab", "data-tab": t.id,
+      "aria-controls": "mogg-hub-panel", "aria-selected": "false", tabindex: "-1",
+      onclick: () => view.select(t.id),
+    }, el("span", { class: "i", html: t.icon }), el("span", { class: "label" }, t.label)));
+    const subEl = el("p", { class: "mogg-sub" });
+    const pill = el("button", { type: "button", class: "mogg-pill", hidden: true, onclick: () => view.select("updates", { focus: true }) });
+    const panel = el("div", { class: "mogg-panel", id: "mogg-hub-panel", role: "tabpanel", tabindex: "-1" });
+    const node = el("div", { class: "mogg-ui mogg-hubview " + kind, role: kind === "dialog" ? "dialog" : "region", "aria-modal": kind === "dialog" ? "true" : null, "aria-label": "Moggtify" },
+      el("header", { class: "mogg-top" },
+        el("div", { class: "mogg-top-row" },
+          el("span", { class: "mogg-badge", html: ICONS.m }),
+          el("div", { class: "mogg-titles" }, el("h1", { class: "mogg-h1" }, "Moggtify", el("i", null, ".")), subEl),
+          pill,
+          kind === "dialog" ? el("button", { type: "button", class: "mogg-x", "aria-label": "Close Moggtify", title: "Close (Esc)", html: ICONS.close, onclick: onClose }) : null),
+        el("nav", { class: "mogg-tabs", role: "tablist", "aria-label": "Moggtify sections" }, tabButtons)),
+      panel);
+
+    let current = null;
+    const syncPill = () => {
+      const i = Updates.info();
+      const show = i.available || i.state === "ready" || i.state === "downloading" || i.state === "installing";
+      pill.hidden = !show;
+      if (show) {
+        pill.textContent = "";
+        pill.append(el("i", { "aria-hidden": "true" }), i.state === "ready" ? "Ready: v" + i.version : i.available ? "Update v" + i.version : "Updating …");
+      }
+    };
+    const offUpd = bus.on("updatechange", syncPill);
+    const view = {
+      node,
+      tab: null,
+      select(id, opts) {
+        const t = TABS.find((x) => x.id === tabId(id)) || TABS[0];
+        view.tab = hub.tab = t.id;
+        try { localStorage.setItem(TAB_KEY, t.id); } catch (_) {}
+        for (const b of tabButtons) { const on = b.dataset.tab === t.id; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; }
+        subEl.textContent = t.sub;
+        panel.setAttribute("aria-labelledby", "mogg-tab-" + t.id);
+        view.leave();
+        let v;
+        try { v = t.render(); } catch (e) { warn("hub tab", t.id, e); v = { node: el("p", { class: "mogg-empty" }, "This section failed to load.") }; }
+        current = v;
+        panel.textContent = "";
+        panel.append(el("div", { class: "mogg-pane" }, v.node));
+        if (kind === "dialog") panel.scrollTop = 0;
+        if (opts && opts.focus) view.focusTab();
+      },
+      leave() {
+        const v = current;
+        current = null;
+        if (v && typeof v.dispose === "function") { try { v.dispose(); } catch (e) { warn("hub dispose", e); } }
+      },
+      refresh() { if (current && current.update) { try { current.update(); } catch (e) { warn("hub refresh", e); } } },
+      focusTab() {
+        const b = tabButtons.find((x) => x.getAttribute("aria-selected") === "true");
+        if (b) { try { b.focus({ preventScroll: true }); } catch (_) {} }
+      },
+      dispose() { view.leave(); offUpd(); node.remove(); },
+    };
+    node.addEventListener("keydown", (e) => {
+      const tabBtn = e.target && e.target.closest && e.target.closest(".mogg-tab");
+      if (tabBtn && ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        const i = TABS.findIndex((t) => t.id === tabBtn.dataset.tab);
+        const n = e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : (i + (e.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length;
+        view.select(TABS[n].id, { focus: true });
+      }
+    });
+    syncPill();
+    return view;
+  }
 
   const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
 
   const hub = {
-    root: null, dialog: null, panel: null, titleEl: null, subEl: null, tabButtons: [],
-    tab: null, current: null, lastFocus: null, sections: [], closeTimer: 0,
-    isOpen() { return !!this.root && this.root.dataset.state !== "closing"; },
-    toggle(tab) { if (this.isOpen()) this.close(); else this.open(tab); },
+    view: null, host: "", pageHost: null, dialogRoot: null, tab: null, lastFocus: null, sections: [], closeTimer: 0,
+    isOpen() { return !!this.view; },
+    startTab() { return this.tab || storedTab() || "designs"; },
     open(tab) {
-      if (this.root && this.root.dataset.state === "closing") this.destroy();
-      if (this.root) { if (tab) this.select(tab, { focus: true }); return; }
+      const t = tabId(tab);
+      if (t) this.tab = t;
+      if (this.view) { this.view.select(this.startTab(), { focus: true }); return; }
+      if (pageAvailable() && navigate(PAGE)) return;
+      this.openDialog();
+    },
+    select(tab, opts) { if (this.view) this.view.select(tab, opts); else this.open(tab); },
+    close() { if (this.host === "dialog") this.closeDialog(); },
+    toggle(tab) {
+      if (this.host === "dialog") { this.closeDialog(); return; }
+      if (this.host === "page") { const H = history(); if (H && typeof H.goBack === "function" && tryCall(() => H.goBack())) return; }
+      this.open(tab);
+    },
+
+    // Called by the custom app (runtime/app/index.js).
+    mountPage(container) {
+      if (!container) return;
+      pageSeen = true;
+      if (this.host === "dialog") this.destroyDialog();
+      if (this.view) this.view.dispose();
+      setStyle("ui", UI_CSS);
+      this.view = createHubView("page");
+      this.host = "page";
+      this.pageHost = container;
+      container.textContent = "";
+      container.append(this.view.node);
+      this.view.select(this.startTab());
+      bus.emit("hubopen", this.tab);
+    },
+    unmountPage(container) {
+      if (this.host !== "page" || (container && this.pageHost !== container)) return;
+      this.view.dispose();
+      this.view = null; this.host = ""; this.pageHost = null;
+      bus.emit("hubclose");
+    },
+
+    openDialog() {
+      if (this.dialogRoot) this.destroyDialog();
       if (!document.body) return;
       setStyle("ui", UI_CSS);
       const active = document.activeElement;
       this.lastFocus = active && active !== document.body ? active : null;
-      this.build();
-      this.select(tab || this.tab || (() => { try { return localStorage.getItem(TAB_KEY); } catch (_) { return null; } })() || "designs");
-      document.body.appendChild(this.root);
-      void this.root.offsetWidth; // commit the closed state so the open state animates
-      this.root.dataset.state = "open";
-      Topbar.setActive(true);
-      this.focusTab();
+      this.view = createHubView("dialog", () => this.closeDialog());
+      this.host = "dialog";
+      this.dialogRoot = el("div", { class: "mogg-ui mogg-hub-root", "data-state": "" },
+        el("div", { class: "mogg-hub-scrim", onclick: () => this.closeDialog() }),
+        this.view.node);
+      this.dialogRoot.addEventListener("keydown", (e) => this.onDialogKey(e));
+      document.body.appendChild(this.dialogRoot);
+      this.view.select(this.startTab());
+      void this.dialogRoot.offsetWidth; // commit the closed state so the open state animates
+      this.dialogRoot.dataset.state = "open";
+      this.view.focusTab();
       bus.emit("hubopen", this.tab);
     },
-    close() {
-      const root = this.root;
+    closeDialog() {
+      const root = this.dialogRoot;
       if (!root || root.dataset.state === "closing") return;
       root.dataset.state = "closing";
-      this.leave();
-      Topbar.setActive(false);
+      if (this.view) this.view.leave();
       clearTimeout(this.closeTimer);
-      this.closeTimer = setTimeout(() => { if (this.root === root) this.destroy(); }, reducedMotion() ? 0 : 200);
+      this.closeTimer = setTimeout(() => { if (this.dialogRoot === root) this.destroyDialog(); }, reducedMotion() ? 0 : 200);
       const f = this.lastFocus;
       this.lastFocus = null;
-      const target = f && f.isConnected && typeof f.focus === "function" ? f : Topbar.button();
-      if (target) { try { target.focus({ preventScroll: true }); } catch (_) {} }
+      if (f && f.isConnected && typeof f.focus === "function") { try { f.focus({ preventScroll: true }); } catch (_) {} }
+      this.view = null; this.host = "";
       bus.emit("hubclose");
     },
-    leave() {
-      const v = this.current;
-      this.current = null;
-      if (v && typeof v.dispose === "function") { try { v.dispose(); } catch (e) { warn("hub dispose", e); } }
+    destroyDialog() {
+      if (this.host === "dialog" && this.view) { this.view.dispose(); this.view = null; this.host = ""; }
+      if (this.dialogRoot) this.dialogRoot.remove();
+      this.dialogRoot = null;
     },
-    destroy() {
-      this.leave();
-      if (this.root) this.root.remove();
-      this.root = this.dialog = this.panel = this.titleEl = this.subEl = this.current = null;
-      this.tabButtons = [];
-    },
-    build() {
-      this.tabButtons = TABS.map((t) => el("button", {
-        type: "button", role: "tab", id: "mogg-tab-" + t.id, class: "mogg-tab", "data-tab": t.id,
-        "aria-controls": "mogg-hub-panel", "aria-selected": "false", tabindex: "-1",
-        onclick: () => this.select(t.id),
-      }, el("span", { class: "i", html: t.icon }), el("span", { class: "label" }, t.label)));
-      const S = spice();
-      const engine = S && S.Config && S.Config.version ? "Spicetify " + S.Config.version : "Spicetify";
-      this.titleEl = el("h2", { id: "mogg-hub-title" });
-      this.subEl = el("p");
-      this.panel = el("div", { class: "mogg-scroll", id: "mogg-hub-panel", role: "tabpanel", tabindex: "-1" });
-      this.dialog = el("div", { class: "mogg-hub", role: "dialog", "aria-modal": "true", "aria-label": "Moggtify Hub" },
-        el("aside", { class: "mogg-rail" },
-          el("div", { class: "mogg-brand" },
-            el("span", { class: "mogg-badge", html: ICONS.m }),
-            el("div", { class: "brand-txt" }, el("div", { class: "mogg-word" }, "moggtify", el("i", null, ".")), el("small", null, "Hub · v" + (CFG.version || VERSION)))),
-          el("div", { class: "mogg-tabs", role: "tablist", "aria-orientation": "vertical", "aria-label": "Moggtify sections" }, this.tabButtons),
-          el("div", { class: "mogg-rail-foot" },
-            el("div", { class: "mogg-status" }, el("i", { "aria-hidden": "true" }), el("span", null, "Active")),
-            el("div", { class: "mogg-keys", "aria-label": "Shortcut Control Shift M" }, el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")))),
-        el("section", { class: "mogg-main" },
-          el("header", { class: "mogg-head" },
-            el("div", { class: "txt" }, this.titleEl, this.subEl),
-            el("button", { type: "button", class: "mogg-x", "aria-label": "Close Moggtify", title: "Close (Esc)", html: ICONS.close, onclick: () => this.close() })),
-          this.panel));
-      this.root = el("div", { class: "mogg-ui mogg-hub-root", "data-state": "" },
-        el("div", { class: "mogg-hub-scrim", onclick: () => this.close() }),
-        this.dialog);
-      this.root.addEventListener("keydown", (e) => this.onKey(e));
-    },
-    select(id, opts) {
-      const t = TABS.find((x) => x.id === id) || TABS[0];
-      this.tab = t.id;
-      try { localStorage.setItem(TAB_KEY, t.id); } catch (_) {}
-      if (!this.root) return;
-      for (const b of this.tabButtons) {
-        const on = b.dataset.tab === t.id;
-        b.setAttribute("aria-selected", String(on));
-        b.tabIndex = on ? 0 : -1;
-      }
-      this.titleEl.textContent = t.title;
-      this.subEl.textContent = t.sub;
-      this.panel.setAttribute("aria-labelledby", "mogg-tab-" + t.id);
-      this.leave();
-      let view;
-      try { view = t.render(); } catch (e) { warn("hub tab", t.id, e); view = { node: el("p", { class: "mogg-empty" }, "This section failed to load.") }; }
-      this.current = view;
-      this.panel.textContent = "";
-      this.panel.append(el("div", { class: "mogg-pane" }, view.node));
-      this.panel.scrollTop = 0;
-      if (opts && opts.focus) this.focusTab();
-    },
-    focusTab() {
-      const b = this.tabButtons.find((x) => x.getAttribute("aria-selected") === "true");
-      if (b) { try { b.focus({ preventScroll: true }); } catch (_) {} }
-    },
-    refresh() { if (this.current && this.current.update) { try { this.current.update(); } catch (e) { warn("hub refresh", e); } } },
-    onKey(e) {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.close(); return; }
-      if (e.key === "Tab" && this.dialog) {
-        const f = $$(FOCUSABLE, this.dialog).filter((n) => n.getClientRects().length && n.tabIndex >= 0);
+    onDialogKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.closeDialog(); return; }
+      const box = this.view && this.view.node;
+      if (e.key === "Tab" && box) {
+        const f = $$(FOCUSABLE, box).filter((n) => n.getClientRects().length && n.tabIndex >= 0);
         if (f.length) {
           const first = f[0], last = f[f.length - 1];
-          if (e.shiftKey && (document.activeElement === first || !this.dialog.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
-          else if (!e.shiftKey && (document.activeElement === last || !this.dialog.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+          if (e.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
         }
       }
-      const tabBtn = e.target && e.target.closest && e.target.closest(".mogg-tab");
-      if (tabBtn && ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-        e.preventDefault();
-        const i = TABS.findIndex((t) => t.id === tabBtn.dataset.tab);
-        const n = e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : (i + (e.key === "ArrowDown" ? 1 : -1) + TABS.length) % TABS.length;
-        this.select(TABS[n].id, { focus: true });
-      }
-      // Keep Spotify's own keyboard shortcuts out while the hub has focus.
+      // Keep Spotify's own keyboard shortcuts out while the dialog has focus.
       e.stopPropagation();
     },
+
+    refresh() { if (this.view) this.view.refresh(); },
     addSection(def) {
       if (typeof def === "function") def = { render: def };
       if (!def || typeof def.render !== "function") return () => {};
@@ -1698,76 +2102,103 @@
   /* ------------------------------------------------------------------ */
 
   const UI_CSS = `
-.mogg-topbar.mogg-on>button,.mogg-topbar>button[aria-expanded="true"]{color:var(--spice-button-active,#1ed760)!important}
-.mogg-topbar svg{display:block;pointer-events:none}
-.mogg-topbar-fallback{all:unset;box-sizing:border-box;cursor:pointer;width:32px;height:32px;border-radius:50%;display:inline-grid;place-items:center;color:var(--text-subdued,#b3b3b3);transition:color .15s ease,transform .15s ease}
-.mogg-topbar-fallback:hover{color:var(--text-base,#fff);transform:scale(1.04)}
-.mogg-topbar-fallback:focus-visible{outline:2px solid var(--spice-button-active,#1ed760);outline-offset:2px}
 html[data-mogg-vt]::view-transition-old(root){animation:mogg-vt-out .3s cubic-bezier(.4,0,.2,1) both!important}
 html[data-mogg-vt]::view-transition-new(root){animation:mogg-vt-in .3s cubic-bezier(.4,0,.2,1) both!important}
 @keyframes mogg-vt-out{to{opacity:0}}
 @keyframes mogg-vt-in{from{opacity:0}}
 
 .mogg-ui,.mogg-ui *,.mogg-ui *::before,.mogg-ui *::after{box-sizing:border-box}
+
+/* ---- the view (page or dialog) ---- */
+.mogg-hubview{
+--mh-text:var(--spice-text,#fff);--mh-sub:var(--spice-subtext,#b3b3b3);--mh-frame:var(--spice-sidebar,#000);--mh-base:var(--spice-main,#121212);
+--mh-rgb:var(--spice-rgb-text,255,255,255);--mh-line:rgba(var(--mh-rgb),.08);--mh-fill:rgba(var(--mh-rgb),.05);--mh-fill2:rgba(var(--mh-rgb),.09);--mh-fill3:rgba(var(--mh-rgb),.15);
+--mh-accent:var(--spice-button-active,#1ed760);--mh-accent-rgb:var(--spice-rgb-button-active,30,215,96);--mh-on-accent:var(--mogg-accent-text,#000);
+--mh-ease:cubic-bezier(.2,.8,.2,1);--mh-pad:var(--content-spacing,24px);
+position:relative;display:flex;flex-direction:column;min-width:0;
+font-family:var(--encore-body-font-stack,"SpotifyMixUI","CircularSp",system-ui,"Segoe UI",sans-serif);font-size:14px;line-height:1.4;font-weight:400;letter-spacing:normal;text-transform:none;color:var(--mh-text);-webkit-font-smoothing:antialiased;text-align:start}
+.mogg-hubview h1,.mogg-hubview h2,.mogg-hubview h3,.mogg-hubview p,.mogg-hubview dl,.mogg-hubview dd,.mogg-hubview ul{margin:0}
+.mogg-hubview :focus{outline:none}
+.mogg-hubview :focus-visible{outline:2px solid var(--mh-accent);outline-offset:2px}
+
+.mogg-top{position:sticky;top:0;z-index:3;padding:28px var(--mh-pad) 0;background:linear-gradient(180deg,rgba(var(--mh-accent-rgb),.16),rgba(var(--mh-accent-rgb),0) 100%),var(--background-base,var(--mh-base));box-shadow:0 1px 0 var(--mh-line)}
+.mogg-top-row{display:flex;align-items:center;gap:16px;min-width:0}
+.mogg-badge{position:relative;flex:none;width:52px;height:52px;border-radius:14px;display:grid;place-items:center;color:#02130a;
+background:linear-gradient(150deg,#8af6bb 0%,#1ed760 50%,#0f8f3f 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 0 rgba(0,0,0,.18),0 10px 26px -10px rgba(30,215,96,.8)}
+.mogg-badge svg{width:60%;height:60%;stroke-width:3.3}
+.mogg-titles{flex:1;min-width:0}
+.mogg-h1{font-family:var(--encore-title-font-stack,inherit);font-size:32px;font-weight:800;letter-spacing:-.04em;line-height:1.05;color:var(--mh-text)}
+.mogg-h1 i{font-style:normal;color:var(--mh-accent)}
+.mogg-sub{margin-top:6px!important;font-size:14px;color:var(--mh-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mogg-pill{all:unset;box-sizing:border-box;cursor:pointer;flex:none;display:inline-flex;align-items:center;gap:9px;height:34px;padding:0 15px 0 12px;border-radius:99px;background:rgba(var(--mh-accent-rgb),.16);color:var(--mh-accent);font-size:13px;font-weight:700;box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.35);transition:background-color .15s ease,transform .18s var(--mh-ease)}
+.mogg-pill[hidden]{display:none}
+.mogg-pill:hover{background:rgba(var(--mh-accent-rgb),.24);transform:scale(1.03)}
+.mogg-pill i{width:8px;height:8px;border-radius:50%;background:var(--mh-accent);box-shadow:0 0 0 0 rgba(var(--mh-accent-rgb),.6);animation:mogg-ping 1.8s ease-out infinite}
+@keyframes mogg-ping{70%{box-shadow:0 0 0 8px rgba(var(--mh-accent-rgb),0)}100%{box-shadow:0 0 0 0 rgba(var(--mh-accent-rgb),0)}}
+.mogg-tabs{display:flex;gap:8px;padding:20px 0 14px;overflow-x:auto;scrollbar-width:none}
+.mogg-tabs::-webkit-scrollbar{display:none}
+.mogg-tab{all:unset;box-sizing:border-box;cursor:pointer;flex:none;display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 15px 0 12px;border-radius:99px;background:var(--mh-fill2);color:var(--mh-text);font-size:13.5px;font-weight:700;transition:background-color .15s ease,color .15s ease,transform .15s var(--mh-ease)}
+.mogg-tab .i{display:grid;place-items:center;width:17px;height:17px}
+.mogg-tab svg{width:17px;height:17px}
+.mogg-tab:hover{background:var(--mh-fill3)}
+.mogg-tab:active{transform:scale(.97)}
+.mogg-tab[aria-selected="true"]{background:var(--mh-text);color:var(--mh-base)}
+.mogg-panel{padding:22px var(--mh-pad) 56px;min-width:0}
+.mogg-panel:focus-visible{outline:none}
+.mogg-page-host{min-height:100%}
+.mogg-hubview.page .mogg-pane{max-width:1240px}
+
+/* ---- dialog fallback ---- */
+.mogg-hub-root{position:fixed;inset:0;z-index:2147482500;display:grid;place-items:center}
+.mogg-hub-root[data-state="closing"]{pointer-events:none}
+.mogg-hub-scrim{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;transition:opacity .22s ease}
+.mogg-hub-root[data-state="open"]>.mogg-hub-scrim{opacity:1}
+.mogg-hub-root[data-state="closing"]>.mogg-hub-scrim{transition-duration:.18s}
+.mogg-hubview.dialog{width:min(1000px,calc(100vw - 48px));height:min(680px,calc(100vh - 80px));border-radius:18px;overflow:hidden;background:var(--mh-base);
+box-shadow:0 0 0 1px var(--mh-line),0 40px 100px -24px rgba(0,0,0,.85);
+opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--mh-ease),transform .36s var(--mh-ease)}
+.mogg-hubview.dialog .mogg-top{position:relative;padding-top:24px}
+.mogg-hubview.dialog .mogg-panel{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(var(--mh-rgb),.22) transparent}
+.mogg-hub-root[data-state="open"]>.mogg-hubview{opacity:1;transform:none}
+.mogg-hub-root[data-state="closing"]>.mogg-hubview{opacity:0;transform:translateY(8px) scale(.99);transition:opacity .15s ease-in,transform .18s ease-in}
+.mogg-x{all:unset;box-sizing:border-box;cursor:pointer;flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:var(--mh-sub);background:var(--mh-fill);transition:color .15s ease,background-color .15s ease,transform .15s var(--mh-ease)}
+.mogg-x svg{width:16px;height:16px}
+.mogg-x:hover{color:var(--mh-text);background:var(--mh-fill2);transform:scale(1.06)}
+.mogg-hub kbd,.mogg-hubview kbd{display:inline-block;font:700 11px/1 var(--encore-body-font-stack,system-ui,sans-serif);padding:4px 6px;border-radius:5px;background:var(--mh-fill2);color:var(--mh-text);box-shadow:inset 0 -1px 0 rgba(0,0,0,.3)}
+
 .mogg-toast-wrap{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);z-index:2147483000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;font-family:var(--encore-body-font-stack,system-ui,sans-serif)}
 .mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
 .mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
 @keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
 
-.mogg-hub-root{position:fixed;inset:0;z-index:2147482500;display:grid;place-items:center;
---mh-text:var(--spice-text,#fff);--mh-sub:var(--spice-subtext,#b3b3b3);--mh-frame:var(--spice-sidebar,#000);--mh-base:var(--spice-main,#121212);
---mh-rgb:var(--spice-rgb-text,255,255,255);--mh-line:rgba(var(--mh-rgb),.08);--mh-fill:rgba(var(--mh-rgb),.05);--mh-fill2:rgba(var(--mh-rgb),.09);--mh-fill3:rgba(var(--mh-rgb),.15);
---mh-accent:var(--spice-button-active,#1ed760);--mh-accent-rgb:var(--spice-rgb-button-active,30,215,96);--mh-on-accent:var(--mogg-accent-text,#000);
---mh-ease:cubic-bezier(.2,.8,.2,1);
-font-family:var(--encore-body-font-stack,"SpotifyMixUI","CircularSp",system-ui,"Segoe UI",sans-serif);font-size:14px;line-height:1.4;font-weight:400;letter-spacing:normal;text-transform:none;color:var(--mh-text);-webkit-font-smoothing:antialiased;text-align:start}
-.mogg-hub-root[data-state="closing"]{pointer-events:none}
-.mogg-hub-root h2,.mogg-hub-root h3,.mogg-hub-root p,.mogg-hub-root dl,.mogg-hub-root dd{margin:0}
-.mogg-hub-scrim{position:absolute;inset:0;background:rgba(0,0,0,.5);opacity:0;transition:opacity .22s ease}
-.mogg-hub-root[data-state="open"]>.mogg-hub-scrim{opacity:1}
-.mogg-hub-root[data-state="closing"]>.mogg-hub-scrim{transition-duration:.18s}
-.mogg-hub{position:relative;display:grid;grid-template-columns:216px minmax(0,1fr);gap:8px;padding:8px;width:min(960px,calc(100vw - 48px));height:min(640px,calc(100vh - 80px));border-radius:18px;background:var(--mh-frame);
-box-shadow:0 0 0 1px var(--mh-line),0 40px 100px -24px rgba(0,0,0,.85),0 0 160px -60px rgba(var(--mh-accent-rgb),.5);
-opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--mh-ease),transform .36s var(--mh-ease)}
-.mogg-hub-root[data-state="open"]>.mogg-hub{opacity:1;transform:none}
-.mogg-hub-root[data-state="closing"]>.mogg-hub{opacity:0;transform:translateY(8px) scale(.99);transition:opacity .15s ease-in,transform .18s ease-in}
-.mogg-hub :focus{outline:none}
-.mogg-hub :focus-visible{outline:2px solid var(--mh-accent);outline-offset:2px}
+/* ---- updates tab ---- */
+.mogg-updcard{display:flex;align-items:center;gap:18px;padding:20px 22px;border-radius:14px;background:var(--mh-fill);box-shadow:inset 0 0 0 1px var(--mh-line)}
+.mogg-updcard[data-tone="new"]{background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-accent-rgb),.05) 60%,var(--mh-fill));box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.3)}
+.mogg-updcard[data-tone="bad"]{box-shadow:inset 0 0 0 1px rgba(226,33,52,.45)}
+.mogg-updcard-ico{flex:none;width:48px;height:48px;border-radius:12px;display:grid;place-items:center;background:rgba(var(--mh-accent-rgb),.16);color:var(--mh-accent)}
+.mogg-updcard-ico svg{width:24px;height:24px}
+.mogg-updcard .txt{flex:1;min-width:0}
+.mogg-updcard h3{font-size:18px;font-weight:800;letter-spacing:-.02em;color:var(--mh-text)}
+.mogg-updcard p{margin-top:4px;font-size:13.5px;color:var(--mh-sub);overflow-wrap:anywhere}
+.mogg-updcard .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.mogg-updcard .mogg-upd-bar{margin-top:12px;max-width:360px}
+.mogg-btn[disabled]{opacity:.5;pointer-events:none}
+.mogg-notes{display:grid;gap:8px;padding:0 0 0 2px!important;list-style:none}
+.mogg-notes li{position:relative;padding-left:20px;font-size:14px;line-height:1.45;color:var(--mh-text)}
+.mogg-notes li::before{content:"";position:absolute;left:3px;top:.55em;width:7px;height:7px;border-radius:50%;background:var(--mh-accent)}
+.mogg-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.mogg-seg-btn{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:4px;padding:14px 16px;border-radius:12px;background:var(--mh-fill);box-shadow:inset 0 0 0 1px var(--mh-line);transition:background-color .15s ease,box-shadow .2s ease}
+.mogg-seg-btn:hover{background:var(--mh-fill2)}
+.mogg-seg-btn b{font-size:14.5px;font-weight:700;color:var(--mh-text)}
+.mogg-seg-btn small{font-size:12.5px;line-height:1.4;color:var(--mh-sub)}
+.mogg-seg-btn[aria-checked="true"]{background:rgba(var(--mh-accent-rgb),.12);box-shadow:inset 0 0 0 2px var(--mh-accent)}
+.mogg-seg-btn[disabled]{opacity:.45;cursor:default}
+.mogg-upd-bar{position:relative;height:5px;border-radius:99px;background:rgba(var(--mh-rgb,255,255,255),.14);overflow:hidden}
+.mogg-upd-bar>i{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:linear-gradient(90deg,var(--mh-accent,#1ed760),rgba(255,255,255,.85),var(--mh-accent,#1ed760));background-size:200% 100%;animation:mogg-shine 1.4s linear infinite;transition:width .4s ease}
+.mogg-upd-bar.busy>i{width:38%;animation:mogg-indet 1.3s cubic-bezier(.4,0,.2,1) infinite}
+@keyframes mogg-shine{to{background-position:-200% 0}}
+@keyframes mogg-indet{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
 
-.mogg-rail{display:flex;flex-direction:column;min-height:0;padding:12px 4px 6px}
-.mogg-brand{display:flex;align-items:center;gap:12px;padding:6px 10px 22px}
-.mogg-badge{position:relative;flex:none;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:#02130a;
-background:linear-gradient(150deg,#8af6bb 0%,#1ed760 50%,#0f8f3f 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 0 rgba(0,0,0,.18),0 8px 22px -8px rgba(30,215,96,.8)}
-.mogg-badge svg{width:62%;height:62%;stroke-width:3.3}
-.mogg-badge.xl{width:68px;height:68px;border-radius:20px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -2px 0 rgba(0,0,0,.18),0 18px 44px -14px rgba(30,215,96,.85)}
-.mogg-word{font-size:19px;font-weight:800;letter-spacing:-.04em;line-height:1;color:var(--mh-text);white-space:nowrap}
-.mogg-word i{font-style:normal;color:#1ed760}
-.mogg-word.xl{font-size:36px}
-.mogg-brand small{display:block;margin-top:5px;font-size:11.5px;font-weight:600;color:var(--mh-sub)}
-.mogg-tabs{display:flex;flex-direction:column;gap:2px}
-.mogg-tab{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:14px;height:44px;padding:0 12px;border-radius:8px;color:var(--mh-sub);font-size:14.5px;font-weight:700;transition:color .15s ease,background-color .15s ease}
-.mogg-tab .i{display:grid;place-items:center;width:22px;height:22px;flex:none;transition:color .15s ease}
-.mogg-tab svg{width:22px;height:22px}
-.mogg-tab:hover{color:var(--mh-text)}
-.mogg-tab[aria-selected="true"]{color:var(--mh-text);background:var(--mh-fill2)}
-.mogg-tab[aria-selected="true"] .i{color:var(--mh-accent)}
-.mogg-rail-foot{margin-top:auto;display:grid;gap:10px;padding:14px 12px 8px;font-size:12px;color:var(--mh-sub)}
-.mogg-status{display:flex;align-items:center;gap:8px;font-weight:600}
-.mogg-status i{flex:none;width:7px;height:7px;border-radius:50%;background:#1ed760;box-shadow:0 0 0 3px rgba(30,215,96,.18),0 0 10px rgba(30,215,96,.6)}
-.mogg-keys{display:flex;align-items:center;gap:4px}
-.mogg-hub kbd{display:inline-block;font:700 11px/1 var(--encore-body-font-stack,system-ui,sans-serif);padding:4px 6px;border-radius:5px;background:var(--mh-fill2);color:var(--mh-text);box-shadow:inset 0 -1px 0 rgba(0,0,0,.3)}
-
-.mogg-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;border-radius:12px;background:var(--mh-base);overflow:hidden;isolation:isolate}
-.mogg-main::before{content:"";position:absolute;z-index:-1;left:-22%;right:-22%;top:-372px;height:460px;border-radius:50%;border-bottom:1px solid rgba(var(--mh-accent-rgb),.34);box-shadow:0 24px 70px -26px rgba(var(--mh-accent-rgb),.5);pointer-events:none}
-.mogg-main::after{content:"";position:absolute;z-index:-1;inset:0 0 auto;height:200px;background:radial-gradient(70% 100% at 50% 0%,rgba(var(--mh-accent-rgb),.11),transparent 72%);pointer-events:none}
-.mogg-head{display:flex;align-items:flex-start;gap:16px;padding:26px 24px 16px 28px}
-.mogg-head .txt{flex:1;min-width:0}
-.mogg-head h2{font-family:var(--encore-title-font-stack,inherit);font-size:28px;font-weight:800;letter-spacing:-.035em;line-height:1.1;color:var(--mh-text)}
-.mogg-head p{margin-top:7px;font-size:14px;color:var(--mh-sub)}
-.mogg-x{all:unset;box-sizing:border-box;cursor:pointer;flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--mh-sub);background:var(--mh-fill);transition:color .15s ease,background-color .15s ease,transform .15s var(--mh-ease)}
-.mogg-x svg{width:16px;height:16px}
-.mogg-x:hover{color:var(--mh-text);background:var(--mh-fill2);transform:scale(1.06)}
-.mogg-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:6px 28px 28px;scrollbar-width:thin;scrollbar-color:rgba(var(--mh-rgb),.22) transparent}
-.mogg-scroll:focus-visible{outline:none}
 .mogg-pane{animation:mogg-pane .28s var(--mh-ease) both}
 @keyframes mogg-pane{from{opacity:0;transform:translateY(6px)}}
 
@@ -1921,7 +2352,7 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
 
 .mogg-about{display:flex;align-items:center;gap:20px;padding:4px 0 6px}
 .mogg-about p{margin-top:8px;font-size:14px;color:var(--mh-sub)}
-.mogg-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:24px}
+.mogg-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
 .mogg-fact{padding:14px 16px;border-radius:12px;background:var(--mh-fill);min-width:0}
 .mogg-fact dt{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--mh-sub)}
 .mogg-fact dd{display:flex;align-items:center;gap:4px;min-width:0;margin-top:7px;font-size:15px;font-weight:700;color:var(--mh-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1934,21 +2365,75 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
 .mogg-fine .mogg-link{color:var(--mh-sub)}
 
 @media (max-width:860px){
-.mogg-hub{grid-template-columns:60px minmax(0,1fr)}
-.mogg-brand{justify-content:center;padding:6px 0 22px}
-.mogg-brand .brand-txt,.mogg-tab .label,.mogg-rail-foot{display:none}
-.mogg-tab{justify-content:center;padding:0}
-.mogg-head{padding:22px 20px 14px 22px}
-.mogg-scroll{padding:4px 22px 22px}
+.mogg-tab .label{display:none}
+.mogg-tab{padding:0 11px}
+.mogg-h1{font-size:26px}
+.mogg-badge{width:42px;height:42px;border-radius:12px}
 .mogg-facts{grid-template-columns:minmax(0,1fr)}
+.mogg-seg{grid-template-columns:minmax(0,1fr)}
+.mogg-updcard{flex-wrap:wrap}
 .mogg-studio{grid-template-columns:minmax(0,1fr)}
 .mogg-studio-side{position:static;order:-1}
 }
 @media (prefers-reduced-motion:reduce){
-.mogg-hub,.mogg-hub-scrim,.mogg-design,.mogg-switch::after,.mogg-check,.mogg-sw,.mogg-btn{transition:none!important}
-.mogg-pane,.mogg-toast{animation:none!important}
-.mogg-hub{transform:none!important}
+.mogg-hubview,.mogg-hub-scrim,.mogg-design,.mogg-switch::after,.mogg-check,.mogg-sw,.mogg-btn,.mogg-tab{transition:none!important}
+.mogg-pane,.mogg-toast,.mogg-pill i,.mogg-upd-bar>i{animation:none!important}
+.mogg-hubview.dialog{transform:none!important}
 }`;
+
+  // The update card. Separate from UI_CSS so it costs nothing until needed.
+  const NOTIFY_CSS = `
+.mogg-upd{--u-accent:var(--spice-button-active,#1ed760);--u-rgb:var(--spice-rgb-button-active,30,215,96);--u-text:var(--spice-text,#fff);--u-sub:var(--spice-subtext,#b3b3b3);--u-rgbt:var(--spice-rgb-text,255,255,255);--mh-accent:var(--u-accent);--mh-rgb:var(--u-rgbt);
+position:fixed;top:72px;right:16px;z-index:2147483200;width:372px;max-width:calc(100vw - 32px);border-radius:16px;overflow:hidden;isolation:isolate;
+background:rgba(var(--spice-rgb-main,18,18,18),.86);-webkit-backdrop-filter:blur(22px) saturate(1.6);backdrop-filter:blur(22px) saturate(1.6);
+box-shadow:0 0 0 1px rgba(var(--u-rgbt),.1),0 24px 60px -18px rgba(0,0,0,.75),0 0 70px -30px rgba(var(--u-rgb),.8);
+font-family:var(--encore-body-font-stack,"SpotifyMixUI","CircularSp",system-ui,"Segoe UI",sans-serif);font-size:14px;line-height:1.4;color:var(--u-text);-webkit-font-smoothing:antialiased;
+transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),opacity .3s ease}
+.mogg-upd[data-state="hidden"]{display:none}
+.mogg-upd[data-state="leaving"]{opacity:0;transform:translateX(24px) scale(.97);transition:transform .3s ease-in,opacity .25s ease-in;pointer-events:none}
+.mogg-upd[data-state="shown"]{animation:mogg-upd-in .62s cubic-bezier(.2,1.25,.35,1) both}
+@keyframes mogg-upd-in{from{opacity:0;transform:translateX(calc(100% + 24px)) scale(.96)}60%{opacity:1}}
+.mogg-upd *{box-sizing:border-box}
+.mogg-upd-glow{position:absolute;z-index:-1;inset:-40% -20% auto auto;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(var(--u-rgb),.32),transparent 65%);animation:mogg-upd-drift 7s ease-in-out infinite alternate;pointer-events:none}
+.mogg-upd[data-tone="bad"] .mogg-upd-glow{background:radial-gradient(circle,rgba(226,33,52,.3),transparent 65%)}
+@keyframes mogg-upd-drift{to{transform:translate(-40px,30px) scale(1.15)}}
+.mogg-upd::before{content:"";position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,transparent,var(--u-accent),transparent);background-size:200% 100%;animation:mogg-shine 2.4s linear infinite;opacity:.9}
+.mogg-upd-in{position:relative;display:flex;gap:14px;padding:16px 16px 16px 16px}
+.mogg-upd-ico{position:relative;flex:none;width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--u-accent);color:var(--mogg-accent-text,#000);box-shadow:0 10px 24px -10px rgba(var(--u-rgb),.95)}
+.mogg-upd-ico svg{width:22px;height:22px}
+.mogg-upd-ico i{position:absolute;inset:-4px;border-radius:15px;border:2px solid rgba(var(--u-rgb),.6);animation:mogg-upd-ring 2.2s ease-out infinite}
+@keyframes mogg-upd-ring{from{opacity:.9;transform:scale(.9)}to{opacity:0;transform:scale(1.35)}}
+.mogg-upd[data-tone="bad"] .mogg-upd-ico{background:#e22134;color:#fff;box-shadow:none}
+.mogg-upd[data-tone="bad"] .mogg-upd-ico i{display:none}
+.mogg-upd-txt{flex:1;min-width:0}
+.mogg-upd-eyebrow{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--u-accent)}
+.mogg-upd[data-tone="bad"] .mogg-upd-eyebrow{color:#ff6b7a}
+.mogg-upd-eyebrow,.mogg-upd-title{padding-right:22px}
+.mogg-upd-title{margin-top:3px;font-size:16px;font-weight:800;letter-spacing:-.02em;line-height:1.25}
+.mogg-upd-text{margin-top:4px;font-size:13px;color:var(--u-sub);overflow-wrap:anywhere}
+.mogg-upd-notes{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:5px}
+.mogg-upd-notes li{position:relative;padding-left:15px;font-size:12.5px;line-height:1.4;color:var(--u-text)}
+.mogg-upd-notes li::before{content:"";position:absolute;left:2px;top:.5em;width:5px;height:5px;border-radius:50%;background:var(--u-accent)}
+.mogg-upd .mogg-upd-bar{margin-top:12px}
+.mogg-upd-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:14px}
+.mogg-upd-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;height:32px;padding:0 14px;border-radius:99px;background:rgba(var(--u-rgbt),.1);color:var(--u-text);font-size:13px;font-weight:700;white-space:nowrap;transition:transform .18s cubic-bezier(.2,.8,.2,1),background-color .15s ease,filter .15s ease}
+.mogg-upd-btn:hover{background:rgba(var(--u-rgbt),.16);transform:scale(1.04)}
+.mogg-upd-btn:active{transform:scale(.97)}
+.mogg-upd-btn.primary{background:var(--u-accent);color:var(--mogg-accent-text,#000);box-shadow:0 8px 20px -10px rgba(var(--u-rgb),.95)}
+.mogg-upd-btn.primary:hover{filter:brightness(1.08)}
+.mogg-upd-btn.link{background:none;padding:0 6px;color:var(--u-sub);text-decoration:underline;text-underline-offset:3px}
+.mogg-upd-btn.link:hover{color:var(--u-text);transform:none}
+.mogg-upd-btn:focus-visible,.mogg-upd-x:focus-visible{outline:2px solid var(--u-accent);outline-offset:2px}
+.mogg-upd-x{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;top:10px;right:10px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--u-sub);transition:color .15s ease,background-color .15s ease}
+.mogg-upd-x:hover{color:var(--u-text);background:rgba(var(--u-rgbt),.1)}
+.mogg-upd-x svg{width:14px;height:14px}
+@keyframes mogg-shine{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){
+.mogg-upd,.mogg-upd[data-state="shown"]{animation:none!important;transition:opacity .2s ease!important}
+.mogg-upd-glow,.mogg-upd::before,.mogg-upd-ico i,.mogg-upd-bar>i{animation:none!important}
+}`;
+
+
 
   /* ------------------------------------------------------------------ */
   /* Public API                                                          */
@@ -1991,7 +2476,17 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
       toggle: () => hub.toggle("extras"),
       addSection: (fn) => hub.addSection({ tab: "extras", render: fn }),
     },
-    topbar: { element: () => Topbar.node, ensure: () => Topbar.ensure() },
+    topbar: { element: () => null, ensure: () => {} }, // the button next to the profile picture is gone
+    page: {
+      mount: (container) => hub.mountPage(container),
+      unmount: (container) => hub.unmountPage(container),
+      path: PAGE,
+    },
+    updates: {
+      info: () => Updates.info(),
+      check: () => Updates.check(),
+      install: () => Updates.update(),
+    },
     player: { last: () => lastData, check: checkPlayer },
     sleep,
     booted: false,
@@ -2004,20 +2499,21 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
   /* Boot                                                                */
   /* ------------------------------------------------------------------ */
 
+  // The player is read only as often as someone needs it: Spicetify's
+  // events cover song changes; a tick runs only for extras that show live
+  // progress (Stage) or follow the cover (Vibe Glow), and never while
+  // Spotify is minimised.
+  function tickLoop() {
+    const live = bus.count("tick") > 0;
+    if (!document.hidden && (live || !playerEvents)) checkPlayer();
+    setTimeout(tickLoop, live ? 750 : playerEvents ? 5000 : 1500);
+  }
+
   async function boot() {
     watchHead();
-    setStyle("ui", UI_CSS);
     document.documentElement.setAttribute("data-moggtify", VERSION);
-    Topbar.since = Date.now();
     hotkey("ctrl+shift+m", () => { hub.toggle(); return true; }, { allowInInputs: true });
-    hotkey("escape", () => (hub.isOpen() ? (hub.close(), true) : false), { allowInInputs: true });
-
-    // The top-bar button: fast polling first (Spicetify.Topbar and the
-    // global nav can appear late), then a light watchdog.
-    Topbar.ensure();
-    let fast = 0;
-    const fastTimer = setInterval(() => { Topbar.ensure(); if (++fast > 60) clearInterval(fastTimer); }, 250);
-    setInterval(() => { Topbar.ensure(); stylesLast(); }, 1500);
+    hotkey("escape", () => (hub.host === "dialog" ? (hub.close(), true) : false), { allowInInputs: true });
 
     bindSpicetifyPlayer();
     discoverPlatform();
@@ -2029,11 +2525,15 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
     for (let i = 0; i < 240 && !$(SEL.playpause) && !$(SEL.nowPlayingBar); i++) await sleep(250);
     started = true;
     for (const entry of registry.values()) if (isEnabled(entry.def.id)) startExt(entry);
-    setInterval(checkPlayer, 700);
     checkPlayer();
+    tickLoop();
     if (glassOwners.size && !backdrop.node) backdrop.mount();
     hub.refresh();
     log("v" + VERSION + " ready");
+
+    // Low priority: the menu fallback and the first update check.
+    for (let i = 0; i < 40 && !menuDone; i++) { ensureMenuEntry(); if (!menuDone) await sleep(500); }
+    setTimeout(() => Updates.start(), 4000);
   }
 
   // Deferred so the extras bundled after this file register first.

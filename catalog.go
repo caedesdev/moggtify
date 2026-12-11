@@ -49,8 +49,13 @@ var bundledApps = []CatalogItem{
 }
 
 // extrasFile is the Spicetify extension that carries Moggtify into Spotify:
-// the top-bar button, the hub, the designs and the extras.
+// the hub, the designs, the extras and the update notifier.
 const extrasFile = "moggtify.js"
+
+// pageApp is the Spicetify custom app that gives Moggtify its own page and
+// an icon in Spotify's top bar, right next to the Marketplace. It is a tiny
+// shim (runtime/app); everything it shows comes from moggtify.js.
+const pageApp = "moggtify"
 
 // extrasCatalog lists Moggtify's own add-ons (runtime/extensions.json).
 func extrasCatalog() []CatalogItem {
@@ -78,7 +83,7 @@ func isBundledApp(id string) bool {
 			return true
 		}
 	}
-	return false
+	return id == pageApp
 }
 
 // localExtensions are .js files the user dropped into Spicetify's folder.
@@ -129,6 +134,15 @@ type clientConfig struct {
 	Extensions []CatalogItem   `json:"extensions"` // active Spicetify extensions
 	Apps       []CatalogItem   `json:"apps"`       // active custom apps
 	Repo       string          `json:"repo"`
+	Releases   string          `json:"releases"` // GitHub API, used when the bridge is unreachable
+	Download   string          `json:"download"` // latest Moggtify.exe
+	Page       string          `json:"page"`     // route of the Moggtify page app
+	Bridge     *bridgeConfig   `json:"bridge,omitempty"`
+}
+
+type bridgeConfig struct {
+	Token string `json:"token"`
+	Ports []int  `json:"ports"`
 }
 
 // buildExtras bundles the Moggtify runtime, the designs and the extras into
@@ -139,7 +153,7 @@ func buildExtras(cfg Config) []byte {
 		v, set := cfg.Extras[x.ID]
 		extras[x.ID] = (set && v) || (!set && x.Default)
 	}
-	c, _ := json.Marshal(clientConfig{
+	cc := clientConfig{
 		Rev:        cfg.Rev,
 		Version:    AppVersion,
 		Design:     "spotify",
@@ -147,7 +161,14 @@ func buildExtras(cfg Config) []byte {
 		Extensions: enabledItems(bundledExtensions, cfg.Extensions),
 		Apps:       enabledItems(bundledApps, cfg.Apps),
 		Repo:       RepoURL,
-	})
+		Releases:   releaseAPI,
+		Download:   RepoURL + "/releases/latest/download/" + releaseAsset,
+		Page:       "/" + pageApp,
+	}
+	if cfg.BridgeToken != "" {
+		cc.Bridge = &bridgeConfig{Token: cfg.BridgeToken, Ports: bridgePorts}
+	}
+	c, _ := json.Marshal(cc)
 	designs, _ := assets.ReadFile("runtime/themes.json")
 	meta, _ := json.Marshal(extrasCatalog())
 

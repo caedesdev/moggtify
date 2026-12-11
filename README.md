@@ -25,6 +25,7 @@ One click adds the Marketplace, a hand-picked set of extensions and Moggtify's o
 - **A curated starter set** of classic extensions and apps, switched on and ready to use (table below).
 - **The [Moggtify Hub](#moggtify-inside-spotify)** inside Spotify, with Moggtify's own designs and extras. Spotify keeps its normal look until you pick a design.
 - **Survives Spotify updates.** When an update removes the mod, Moggtify puts it back.
+- **Updates itself.** New Moggtify releases are installed automatically, or announced with a notification in Spotify first. Your choice.
 - **Fully reversible.** One click restores the original Spotify.
 
 | Starter set | What it does | Where to find it |
@@ -47,7 +48,7 @@ Everything else is one click away in the Marketplace.
 1. Download **[Moggtify.exe](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe)** from the latest release.
 2. Run it. Windows SmartScreen may show *"Windows protected your PC"* because the exe isn't code-signed: click **More info**, then **Run anyway**.
 3. Click **Install**. Moggtify sets everything up, closes Spotify for a moment and starts it again with the mod.
-4. In Spotify, click the new **M** button next to your profile picture.
+4. In Spotify, click the new **Moggtify** icon in the top bar, right next to the Marketplace.
 
 **Requirements:** Windows 10 or 11 · the Spotify desktop app from [spotify.com](https://www.spotify.com/download/windows/) (not the Microsoft Store version), started at least once · the WebView2 Runtime (built into Windows 11; Moggtify offers the download if it's missing). No admin rights needed.
 
@@ -78,14 +79,17 @@ The Moggtify app (the *loader*) does three things, and only these three:
 
 Every action shows its steps live. If one fails, you get the engine's actual error message with a **Copy** button, ready for a bug report.
 
+When a newer Moggtify is out, the loader shows it at the top (**Moggtify x.y.z is out**). One click downloads, verifies and installs it. The footer shows how Moggtify updates itself; click it to switch between *automatic*, *ask first* and *off*.
+
 ## Moggtify inside Spotify
 
-After Install, Spotify restarts with Moggtify. In the top bar, right next to your profile picture, there's a new **M** button. Click it, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> anywhere in Spotify, to open the **Moggtify Hub**:
+After Install, Spotify restarts with Moggtify. In the top bar, right next to the Marketplace icon, there's a new **Moggtify** icon. Click it, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> anywhere in Spotify, to open the **Moggtify Hub** as its own page:
 
 - **Designs.** 26 of Moggtify's own designs for the whole client, applied instantly and filterable by style: calm palettes, **Glass** (blurred cover art behind translucent panels), **Aurora** (slow drifting lights) and **Neon** (glowing outlines). The Spotify design keeps the original look: it's the default, and the one to pick when you use a theme from the Marketplace.
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
-- **What's installed.** Every extension and app Moggtify set up, and where to find it.
+- **Marketplace.** Every extension and app Moggtify set up, where to find it, and a shortcut into the Marketplace for more.
+- **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
 <p align="center">
   <img src="docs/screenshots/hub.png" width="860" alt="The Moggtify Hub inside Spotify">
@@ -100,11 +104,26 @@ After Install, Spotify restarts with Moggtify. In the top bar, right next to you
 ## FAQ
 
 <details>
-<summary><b>I don't see the M button in Spotify.</b></summary>
+<summary><b>I don't see the Moggtify icon in Spotify.</b></summary>
 
 <br>
 
-It appears a moment after Spotify has loaded, right next to your profile picture. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> opens the Hub as well. Still nothing? Open Moggtify and click **Repair**.
+It sits in Spotify's top bar, right next to the Marketplace icon. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> opens the Hub as well. Still nothing? Open Moggtify and click **Repair**.
+
+</details>
+
+<details>
+<summary><b>How do Moggtify updates work?</b></summary>
+
+<br>
+
+The update helper checks GitHub for a new release shortly after you log in and every 6 hours after that. What happens next depends on the mode you picked in the Hub (**Updates** tab) or in the loader's footer:
+
+- **Automatic** (default): the new `Moggtify.exe` is downloaded, checked against the release's SHA-256 checksum and installed in the background. A notification in the top-right corner of Spotify tells you when it's done; Spotify picks up the new version on its next restart, or right away when you click **Restart**.
+- **Ask me**: the notification says a new version is out, with **Update now** and **Later**.
+- **Off**: nothing happens on its own. The **Updates** tab still shows the newest version.
+
+A download that doesn't match its checksum is thrown away. Versions before 1.2.0 have no updater, so update those once by hand.
 
 </details>
 
@@ -172,7 +191,7 @@ flowchart LR
     loader["Moggtify.exe<br/>loader: Go + WebView2"]
     cli["Spicetify CLI<br/>official GitHub release"]
     market["Marketplace<br/>official GitHub release"]
-    bundle["moggtify.js<br/>button, Hub, designs, extras"]
+    bundle["moggtify.js<br/>Hub, designs, extras, update notice"]
     spotify["Spotify desktop app<br/>patched client"]
 
     loader -->|"downloads + drives<br/>(hidden, no terminal)"| cli
@@ -187,7 +206,8 @@ flowchart LR
 2. **The engine** is [Spicetify CLI](https://github.com/spicetify/cli). Moggtify downloads the latest release from GitHub, or updates the one you already have, and runs it in hidden processes, so you never see a terminal.
 3. **The Marketplace** comes from its official GitHub release and is registered as a Spicetify custom app, together with the starter set.
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
-5. **The update helper** (`Moggtify.exe --background`) starts with Windows, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did.
+5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon next to the Marketplace. The Hub renders into it.
+6. **The update helper** (`Moggtify.exe --background`) starts with Windows, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
 
 <details>
 <summary><b>Where things live</b></summary>
@@ -197,7 +217,7 @@ flowchart LR
 | What | Where |
 |---|---|
 | Moggtify | `%LOCALAPPDATA%\Programs\Moggtify` |
-| Moggtify settings and WebView2 cache | `%LOCALAPPDATA%\Moggtify` |
+| Moggtify settings, WebView2 cache and update downloads | `%LOCALAPPDATA%\Moggtify` |
 | Spicetify engine | `%LOCALAPPDATA%\spicetify` |
 | Spicetify data (config, Marketplace, extensions) | `%APPDATA%\spicetify` |
 | Spotify, patched in place | `%APPDATA%\Spotify` |
@@ -217,6 +237,7 @@ flowchart LR
 | `Moggtify.exe --uninstall` | Opens the loader in Remove mode (used by Windows Settings). |
 | `Moggtify.exe --uninstall --quiet` | Uninstalls without a window. |
 | `Moggtify.exe --background` | Runs the update helper (started at login). |
+| `Moggtify.exe --apply-update --from <old exe>` | Installs a downloaded update over the running version (started by the updater). |
 | `Moggtify.exe --dump-extension <file>` | Writes the in-Spotify bundle to a file (development). |
 
 </details>
@@ -279,15 +300,17 @@ main.go             entry point: window, single-instance lock, command-line flag
 app.go              loader ↔ Go bridge: mogg_* functions, progress/done/error events
 engine.go           downloads and drives Spicetify, installs the Marketplace, patch/restore
 catalog.go          the curated extensions and apps, builds the moggtify.js bundle
+updater.go          finds, downloads, verifies and installs new Moggtify releases
+bridge.go           token-protected 127.0.0.1 API that Spotify uses for update status
 spotify.go          finds Spotify, reads its patch status, closes and starts it
 setup.go            self-install, shortcuts, Installed apps entry, autostart, uninstall
-watcher.go          the update helper that re-applies after Spotify updates
+watcher.go          the update helper: re-applies after Spotify updates, runs the updater
 paths.go            version, folders, config.json, file helpers
 winapi.go           Win32 helpers: DPI, dark title bar, message box, shell open
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
-runtime/            runs inside Spotify: moggtify.js (button + Hub), themes.json (designs),
-                    extensions.json + extensions/*.js (extras)
+runtime/            runs inside Spotify: moggtify.js (Hub + update notice), themes.json (designs),
+                    extensions.json + extensions/*.js (extras), app/ (the Moggtify page)
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check),
                     preview/ (mock bridge, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres

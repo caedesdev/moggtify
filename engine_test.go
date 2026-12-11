@@ -29,7 +29,7 @@ func TestConfigArgs(t *testing.T) {
 	for _, want := range []string{
 		"extensions popupLyrics.js", "extensions fullAppDisplay.js",
 		"extensions trashbin.js-",
-		"custom_apps marketplace", "custom_apps lyrics-plus", "custom_apps reddit-",
+		"custom_apps marketplace", "custom_apps lyrics-plus", "custom_apps reddit-", "custom_apps moggtify",
 		"current_theme marketplace", "inject_css 1", "check_spicetify_update 0",
 	} {
 		if !strings.Contains(got, want) {

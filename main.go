@@ -43,6 +43,8 @@ func main() {
 		}
 	case hasFlag("--background"):
 		runBackgroundWatcher()
+	case hasFlag("--apply-update"):
+		runApplyUpdate()
 	case hasFlag("--uninstall") && hasFlag("--quiet"):
 		if err := withEngineLock(2*time.Minute, func() error { return uninstallApp(nil) }); err == nil {
 			scheduleDelete(installDir(), dataDir())

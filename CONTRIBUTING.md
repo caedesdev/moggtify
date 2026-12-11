@@ -29,12 +29,12 @@ go test ./...
 
 The [project layout](README.md#project-layout) is in the README. Two contracts tie the pieces together:
 
-- **Loader ↔ Go bridge.** Documented at the top of [`app.go`](app.go): `mogg_state`, `mogg_install`, `mogg_repair`, `mogg_uninstall`, `mogg_open`, `mogg_quit`, plus the `progress`, `done` and `error` events delivered through `window.__mogg`. [`tools/preview/mock-bridge.js`](tools/preview/mock-bridge.js) implements the same contract for previews; keep the two in sync.
+- **Loader ↔ Go bridge.** Documented at the top of [`app.go`](app.go): `mogg_state`, `mogg_install`, `mogg_repair`, `mogg_uninstall`, `mogg_check_update`, `mogg_update`, `mogg_update_mode`, `mogg_open`, `mogg_quit`, plus the `progress`, `done`, `error` and `update` events delivered through `window.__mogg`. [`tools/preview/mock-bridge.js`](tools/preview/mock-bridge.js) implements the same contract for previews; keep the two in sync.
 - **In-Spotify bundle.** `buildExtras` in [`catalog.go`](catalog.go) concatenates `window.__MOGG_CONFIG`, `window.__MOGG_THEMES` (`runtime/themes.json`), `window.__MOGG_EXTENSIONS` (`runtime/extensions.json`), `runtime/moggtify.js` and every `runtime/extensions/<id>.js` into the single Spicetify extension `moggtify.js`.
 
 ## Product rules
 
-- The loader has exactly three actions: **Install**, **Repair** and **Delete Moggtify**. Settings, toggles and new features belong in the Hub inside Spotify.
+- The loader has exactly three actions: **Install**, **Repair** and **Delete Moggtify**. Settings, toggles and new features belong in the Hub inside Spotify. The only extras are the update pill (shown when a release is out) and the update-mode switch in the footer.
 - UI copy is English: short, plain, confident.
 - Moggtify is not affiliated with Spotify. Never use Spotify's logo; a stylized Spotify window mock-up is fine.
 - Error messages reach users verbatim (the loader shows the engine's message). Write them as complete sentences that say what to do next.
@@ -80,7 +80,8 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 
 `runtime/` is everything that runs inside Spotify:
 
-- `moggtify.js`: the top-bar button and the Hub
+- `moggtify.js`: the Hub, the update notice and the update/Marketplace tabs
+- `app/`: the custom app that gives Moggtify its own page and top-bar icon next to the Marketplace
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
 
