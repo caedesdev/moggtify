@@ -13,7 +13,7 @@ import (
 
 const (
 	AppName    = "Moggtify"
-	AppVersion = "1.4.0"
+	AppVersion = "1.4.1"
 	RepoURL    = "https://github.com/caedesdev/moggtify"
 )
 

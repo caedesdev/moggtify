@@ -61,9 +61,15 @@
         if (new URLSearchParams(location.search).get("market") === "fail") throw new Error("boom");
         const box = document.createElement("section");
         box.className = "contentSpacing mock-market";
-        const tabs = ["Extensions", "Themes", "Snippets", "Apps", "Installed"].map((t, i) => "<button class=\"mock-mtab" + (i ? "" : " on") + "\">" + t + "</button>").join("");
+        // Like the real one: the category bar goes into Spotify's top bar.
+        const nav = document.createElement("nav");
+        nav.className = "marketplace-tabBar marketplace-tabBar-nav";
+        nav.innerHTML = "<ul class=\"marketplace-tabBar-header\">" + ["Extensions", "Themes", "Snippets", "Apps", "Installed"].map((t, i) => "<li class=\"marketplace-tabBar-headerItem\"><a href=\"##\" class=\"marketplace-tabBar-headerItemLink" + (i ? "" : " marketplace-tabBar-active") + "\">" + t + "</a></li>").join("") + "</ul>";
+        setTimeout(() => { const top = document.querySelector(".main-topBar-topbarContentWrapper"); if (top) top.append(nav); }, 100);
+        const tabs = "";
         const cards = ["Beautiful Lyrics", "Catppuccin", "Comfy", "Spicy Lyrics", "Volume Percentage", "Hide Podcasts", "Sort Play", "Adblockify"].map((n, i) => "<div class=\"mock-mcard\"><div class=\"mock-mimg\" style=\"background:hsl(" + i * 45 + " 60% 45%)\"></div><b>" + n + "</b><small>by community</small><button>Install</button></div>").join("");
-        box.innerHTML = "<div class=\"mock-mhead\"><h1>Marketplace</h1><input placeholder=\"Search\"></div><div class=\"mock-mtabs\">" + tabs + "</div><div class=\"mock-mgrid\">" + cards + "</div>";
+        box.innerHTML = "<div class=\"mock-mhead\"><h1>Marketplace</h1><input placeholder=\"Search\"></div>" + tabs + "<div class=\"mock-mgrid\">" + cards + "</div>";
+        box._cleanup = () => nav.remove();
         return box;
       } },
     };
@@ -93,7 +99,7 @@
       // runtime hands over. Here a "component" returns a plain DOM node.
       let embedded = null;
       M.page.mount(host, { portals: true, embed: (e) => {
-        if (embedded) { embedded.remove(); embedded = null; }
+        if (embedded) { if (embedded._cleanup) embedded._cleanup(); embedded.remove(); embedded = null; }
         if (e && e.node) { try { embedded = e.component(); e.node.append(embedded); } catch (err) { e.onError && e.onError(err); } }
       } });
     } else if (p !== "/") document.title = "navigated " + p;

@@ -57,7 +57,7 @@
 
   function makeState() {
     const s = {
-      version: "1.4.0",
+      version: "1.4.1",
       updateMode: q.get("umode") || "auto",
       mode: q.get("mode") || "",
       spotify: { found: true, store: false, dir: "", exe: "", version: "1.3.10.2586", running: true, status: "clean" },

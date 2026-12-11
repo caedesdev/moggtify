@@ -1510,11 +1510,25 @@
         el("summary", null, "Built in by Moggtify", el("span", null, exts.length + " extensions · " + apps.length + " apps")),
         group("Active extensions", exts),
         group("Apps in your top bar", apps));
-      const node = el("div", { class: "mogg-market" }, loading, slot, builtIn);
+      // The Marketplace puts its category bar (Extensions, Themes, …) into
+      // Spotify's top bar. Here that would sit on top of our header, so we
+      // take it into the tab while the Marketplace is embedded.
+      const tabs = el("div", { class: "mogg-market-tabs" });
+      const node = el("div", { class: "mogg-market" }, loading, tabs, slot, builtIn);
       let alive = true;
+      const adopt = () => {
+        if (!alive) return;
+        document.querySelectorAll(".marketplace-tabBar").forEach((bar) => {
+          if (!tabs.contains(bar) && !slot.contains(bar)) tabs.append(bar);
+        });
+      };
+      const topBar = document.querySelector(".main-topBar-topbarContentWrapper") || document.querySelector(".main-topBar-container");
+      const watch = new MutationObserver(adopt);
+      watch.observe(topBar || document.body, { childList: true, subtree: !topBar });
       const fail = (e) => {
         if (!alive) return;
         warn("marketplace embed", e);
+        watch.disconnect();
         try { host.embed(null); } catch (_) {}
         node.textContent = "";
         node.append(
@@ -1526,8 +1540,14 @@
         if (!alive) return;
         loading.remove();
         host.embed({ node: slot, component, key: Date.now(), onError: fail });
+        adopt();
       }, fail);
-      return { node, dispose() { alive = false; try { host.embed(null); } catch (_) {} } };
+      return { node, dispose() {
+        alive = false;
+        watch.disconnect();
+        try { host.embed(null); } catch (_) {}
+        tabs.querySelectorAll(".marketplace-tabBar").forEach((bar) => bar.remove());
+      } };
     }
     return { node: classic() };
 
@@ -2570,6 +2590,14 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 /* ---- marketplace tab ---- */
 .mogg-market{min-height:60vh}
 .mogg-market-slot{margin:0 -8px}
+.mogg-market-tabs:empty{display:none}
+.mogg-market-tabs{margin:0 0 4px}
+.mogg-market-tabs .marketplace-tabBar-nav{-webkit-app-region:no-drag;pointer-events:auto}
+.mogg-market-tabs .marketplace-tabBar-header{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
+.mogg-market-tabs .marketplace-tabBar-headerItemLink{text-decoration:none!important;margin:0;padding:8px 16px;border-radius:999px;font-size:14px;font-weight:700;color:var(--mh-text);background:rgba(var(--mh-rgb),.07);transition:background .15s ease}
+.mogg-market-tabs .marketplace-tabBar-headerItemLink:hover{background:rgba(var(--mh-rgb),.14)}
+.mogg-market-tabs .marketplace-tabBar-active{background:var(--mh-text);color:var(--mh-base)}
+.mogg-market-tabs .marketplace-tabBar-active:hover{background:var(--mh-text)}
 .mogg-market-slot .contentSpacing{padding-left:8px!important;padding-right:8px!important}
 .mogg-market-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:240px;font-size:14px;font-weight:700;color:var(--mh-sub)}
 .mogg-market-loading i{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(var(--mh-rgb),.2);border-top-color:var(--mh-accent);animation:mogg-spin .8s linear infinite}

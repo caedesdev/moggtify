@@ -2,6 +2,10 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.4.1
+
+- Fixed: the Marketplace categories (Extensions, Themes, Snippets, Apps, Installed) sat on top of the Moggtify header. They now sit inside the Marketplace tab.
+
 ## 1.4.0
 
 - The full Marketplace now lives inside Moggtify: browse, search and install right in the Marketplace tab.
