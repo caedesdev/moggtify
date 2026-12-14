@@ -17,7 +17,7 @@ const (
 	RepoURL    = "https://github.com/caedesdev/moggtify"
 	// TogetherServer is the lobby server for Listen together (together/ in
 	// this repository, a Cloudflare Worker), as wss://…. Empty: no Together tab.
-	TogetherServer = ""
+	TogetherServer = "wss://moggtify-together.moggtify-together.workers.dev"
 )
 
 func localAppData() string {
