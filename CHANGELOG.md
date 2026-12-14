@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.6.0
+
+- New: Moggtify for Linux, for Spotify from Flathub, your package manager, the AUR or spotify-launcher. It installs with one command, shown in the README and on the release page.
+- If Spotify is installed for the whole system, Linux asks for your password once, so Moggtify may change its files. When a Spotify update switches the mod off, you get a notification, and **Repair** switches it back on.
+- On Linux, Moggtify opens in its own window and also works from the terminal: `moggtify install`, `repair`, `uninstall` and `status`.
+
 ## 1.5.1
 
 - Listen together: right-click a song, album or playlist and choose **Add to lobby**.

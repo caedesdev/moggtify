@@ -5,8 +5,10 @@ package main
 // hidden processes and never shows a terminal.
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,23 +20,22 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
 const (
 	cliReleaseAPI    = "https://api.github.com/repos/spicetify/cli/releases/latest"
 	cliLatestPage    = "https://github.com/spicetify/cli/releases/latest"
-	cliDownloadFmt   = "https://github.com/spicetify/cli/releases/download/v%[1]s/spicetify-%[1]s-windows-%[2]s.zip"
+	cliDownloadFmt   = "https://github.com/spicetify/cli/releases/download/v%s/%s" // version, engineAsset(version)
 	marketplaceZip   = "https://github.com/spicetify/marketplace/releases/latest/download/marketplace.zip"
 	marketplaceColor = "https://raw.githubusercontent.com/spicetify/marketplace/main/resources/color.ini"
 )
 
-func spiceDir() string { return filepath.Join(localAppData(), "spicetify") }
+// spiceDir (engine_windows.go, engine_linux.go) is where the engine itself
+// is installed.
 
 // spiceUserData is Spicetify's data folder. SPICETIFY_CONFIG is honoured
 // the same way the engine itself honours it.
@@ -42,7 +43,7 @@ func spiceUserData() string {
 	if v := os.Getenv("SPICETIFY_CONFIG"); v != "" {
 		return v
 	}
-	return filepath.Join(roamingAppData(), "spicetify")
+	return defaultSpiceConfigDir()
 }
 
 // spiceStateDir holds Spicetify's Backup and Extracted folders. It is
@@ -51,7 +52,7 @@ func spiceStateDir() string {
 	if v := os.Getenv("SPICETIFY_STATE"); v != "" {
 		return v
 	}
-	return filepath.Join(roamingAppData(), "spicetify")
+	return defaultSpiceStateDir()
 }
 
 // spiceBackupSpa finds Spicetify's backup of the vanilla interface. With the
@@ -75,7 +76,7 @@ func spiceConfigFile() string {
 
 // spiceExe finds the engine: our default location first, then PATH.
 func spiceExe() string {
-	p := filepath.Join(spiceDir(), "spicetify.exe")
+	p := filepath.Join(spiceDir(), spiceBin)
 	if exists(p) {
 		return p
 	}
@@ -104,7 +105,7 @@ func runSpice(args ...string) (string, error) {
 	cmd.Dir = filepath.Dir(exe)
 	cmd.Stdin = strings.NewReader("")
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	hideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(ansiRe.ReplaceAllString(string(out), ""))
 	if err != nil {
@@ -239,16 +240,6 @@ func newerVersion(a, b string) bool { // a > b
 	return false
 }
 
-func engineArch() string {
-	switch runtime.GOARCH {
-	case "arm64":
-		return "arm64"
-	case "386":
-		return "x32"
-	}
-	return "x64"
-}
-
 // ensureEngine installs or upgrades Spicetify. It returns the version used
 // and whether this call installed it from scratch.
 func ensureEngine() (version string, fresh bool, err error) {
@@ -266,12 +257,13 @@ func ensureEngine() (version string, fresh bool, err error) {
 	if current != "" && !newerVersion(latest, current) {
 		return current, false, nil
 	}
-	zipPath := filepath.Join(os.TempDir(), "moggtify-spicetify.zip")
-	defer os.Remove(zipPath)
-	if err := download(fmt.Sprintf(cliDownloadFmt, latest, engineArch()), zipPath); err != nil {
+	asset := engineAsset(latest)
+	archive := filepath.Join(os.TempDir(), "moggtify-"+asset)
+	defer os.Remove(archive)
+	if err := download(fmt.Sprintf(cliDownloadFmt, latest, asset), archive); err != nil {
 		return "", false, err
 	}
-	if err := unzipTo(zipPath, spiceDir(), ""); err != nil {
+	if err := extractEngine(archive, spiceDir()); err != nil {
 		return "", false, fmt.Errorf("could not unpack the engine: %w", err)
 	}
 	return latest, current == "", nil
@@ -361,6 +353,77 @@ func unzipTo(src, dst, strip string) error {
 		}
 	}
 	return nil
+}
+
+// untarGzTo extracts a .tar.gz (the Linux engine) into dst. Files keep
+// their executable bit; links and special files are skipped.
+func untarGzTo(src, dst string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	root, _ := filepath.Abs(dst)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean(strings.TrimLeft(strings.ReplaceAll(h.Name, "\\", "/"), "/"))
+		if name == "" || name == "." {
+			continue
+		}
+		target := filepath.Join(root, filepath.FromSlash(name))
+		if !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+			return fmt.Errorf("invalid path in archive: %s", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			mode := os.FileMode(0o644)
+			if h.Mode&0o111 != 0 {
+				mode = 0o755
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			// Replace instead of overwrite: a running engine keeps its old file.
+			tmp := target + ".part"
+			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(out, tr)
+			if cerr := out.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = os.Chmod(tmp, mode)
+			}
+			if err == nil {
+				err = os.Rename(tmp, target)
+			}
+			if err != nil {
+				os.Remove(tmp)
+				return err
+			}
+		}
+	}
 }
 
 /* ---------------------------------------------------------------------- */
@@ -476,6 +539,9 @@ func writeEngineConfig(cfg Config) error {
 		splitList(ini["AdditionalOptions"]["extensions"]),
 		splitList(ini["AdditionalOptions"]["custom_apps"]),
 		ini["Setting"]["current_theme"])
+	// Linux: tell the engine where Spotify and its prefs are, it doesn't
+	// find every install (Flatpak) on its own.
+	args = append(args, enginePathArgs()...)
 	// No -q here: config has no prompts and -q would hide its warnings.
 	_, err := runSpice(args...)
 	return err
@@ -577,12 +643,12 @@ func checkSpotify() error {
 		if info.Status == "missing" {
 			return errors.New("Spotify looks damaged (its interface files are missing). Please reinstall Spotify.")
 		}
-		return nil
+		return spotifyReady()
 	}
 	if info.Store {
-		return errors.New("The Microsoft Store version of Spotify can't be modded. Uninstall it, install Spotify from spotify.com/download and run Moggtify again.")
+		return errors.New(lockedSpotifyMessage)
 	}
-	return errors.New("Spotify isn't installed. Get it from spotify.com/download, sign in once, then run Moggtify again.")
+	return errors.New(noSpotifyMessage)
 }
 
 // setupAll installs/updates the engine and Marketplace, syncs the config and
@@ -637,6 +703,12 @@ func patch(p progressFn, launchAlways bool) error {
 	if p == nil {
 		p = noProgress
 	}
+	// Linux: Spotify's files may belong to the system. Ask before Spotify
+	// closes, so nothing changes when the answer is no.
+	if err := prepareSpotifyFiles(); err != nil {
+		return err
+	}
+
 	p("close", "run", "")
 	wasRunning := closeSpotify()
 	p("close", "done", "")

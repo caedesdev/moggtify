@@ -8,12 +8,12 @@
 
 One click adds the Marketplace, a hand-picked set of extensions and Moggtify's own designs to the Spotify desktop app. No terminal, nothing to configure.
 
-[**Download Moggtify.exe**](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe) &nbsp;·&nbsp; [Releases](https://github.com/caedesdev/moggtify/releases) &nbsp;·&nbsp; [FAQ](#faq) &nbsp;·&nbsp; [Build from source](#build-from-source)
+[**Download Moggtify.exe**](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe) &nbsp;·&nbsp; [Linux](#linux) &nbsp;·&nbsp; [Releases](https://github.com/caedesdev/moggtify/releases) &nbsp;·&nbsp; [FAQ](#faq) &nbsp;·&nbsp; [Build from source](#build-from-source)
 
 [![CI](https://github.com/caedesdev/moggtify/actions/workflows/ci.yml/badge.svg)](https://github.com/caedesdev/moggtify/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/caedesdev/moggtify?sort=semver&color=1ed760)](https://github.com/caedesdev/moggtify/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1ed760)](LICENSE)
-[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1ed760)](#install)
+[![Windows 10 and 11, Linux](https://img.shields.io/badge/Windows%2010%20%7C%2011%20%C2%B7%20Linux-1ed760)](#install)
 
 <img src="docs/screenshots/loader.png" width="860" alt="The Moggtify loader with its three actions: Install, Repair and Remove Moggtify">
 
@@ -45,6 +45,8 @@ Everything else is one click away in the Marketplace.
 
 ## Install
 
+### Windows
+
 1. Download **[Moggtify.exe](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe)** from the latest release.
 2. Run it. Windows SmartScreen may show *"Windows protected your PC"* because the exe isn't code-signed: click **More info**, then **Run anyway**.
 3. Click **Install**. Moggtify sets everything up, closes Spotify for a moment and starts it again with the mod.
@@ -67,13 +69,38 @@ Every release also ships `Moggtify.exe.sha256`. With both files in the same fold
 
 </details>
 
+### Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/caedesdev/moggtify/main/install.sh | sh
+```
+
+The [script](install.sh) downloads `Moggtify-linux-amd64` from the latest release, checks its SHA-256 and runs `moggtify install`. If Spotify is installed for the whole system, Linux asks for your password once, so Moggtify may change Spotify's files. Then click the new **Moggtify** icon in Spotify's top bar.
+
+Moggtify lands in your app menu and opens in its own window: an app window of Chrome, Chromium, Brave, Edge or Vivaldi, otherwise your default browser. It works from the terminal, too: `moggtify install`, `repair`, `uninstall` and `status`.
+
+**Requirements:** a 64-bit PC (x86_64) · Spotify from [Flathub](https://flathub.org/apps/com.spotify.Client), your distribution's package, the AUR or spotify-launcher, opened and signed in once. The Snap version can't be modded: its files are read-only.
+
+<details>
+<summary><b>Without the script</b></summary>
+
+<br>
+
+Download `Moggtify-linux-amd64` and `Moggtify-linux-amd64.sha256` from the [latest release](https://github.com/caedesdev/moggtify/releases/latest), then in that folder:
+
+```sh
+sha256sum -c Moggtify-linux-amd64.sha256 && chmod +x Moggtify-linux-amd64 && ./Moggtify-linux-amd64 install
+```
+
+</details>
+
 ## The loader: three actions
 
 The Moggtify app (the *loader*) does three things, and only these three:
 
 | | What happens | Use it when |
 |---|---|---|
-| **Install** | Installs Moggtify for your Windows account (Start menu, desktop shortcut, *Installed apps* entry), downloads the latest engine and Marketplace, sets up the starter set and the Hub, patches Spotify and restarts it. | First time. |
+| **Install** | Installs Moggtify for your account (Windows: Start menu, desktop shortcut, *Installed apps* entry; Linux: app menu and `moggtify` command), downloads the latest engine and Marketplace, sets up the starter set and the Hub, patches Spotify and restarts it. | First time. |
 | **Repair** | Refreshes the installed Moggtify, updates the engine and the Marketplace, re-syncs everything and patches Spotify again. | A Spotify update removed the mod, or something looks off. |
 | **Remove Moggtify** | Asks first. Restores the original Spotify, removes the Spicetify engine if Moggtify installed it, then removes Moggtify itself: shortcuts, autostart, settings and program folder. | You want plain Spotify back. |
 
@@ -134,7 +161,9 @@ A download that doesn't match its checksum is thrown away. Versions before 1.2.0
 
 <br>
 
-Moggtify's update helper starts with Windows, notices when a Spotify update replaces the patched client and re-applies everything on its own. If Spotify is open at that moment, it restarts once. If that didn't work, open Moggtify and click **Repair**.
+Moggtify's update helper starts when you log in, notices when a Spotify update replaces the patched client and re-applies everything on its own. If Spotify is open at that moment, it restarts once. If that didn't work, open Moggtify and click **Repair**.
+
+On Linux, an update through your package manager or Flathub hands Spotify's files back to the system. Then the helper can't fix it without your password: it shows a notification, and **Repair** (or `moggtify repair`) switches the mod back on.
 
 </details>
 
@@ -220,13 +249,13 @@ flowchart LR
     bundle -.->|extension| spotify
 ```
 
-1. **The loader** (`Moggtify.exe`, Go + WebView2, one file of about 8 MB) copies itself to `%LOCALAPPDATA%\Programs\Moggtify` and registers with Windows: Start menu, desktop shortcut, *Installed apps* entry and an autostart entry for the update helper. Everything is per-user.
+1. **The loader** (`Moggtify.exe`, Go + WebView2, one file of about 8 MB) copies itself to `%LOCALAPPDATA%\Programs\Moggtify` and registers with Windows: Start menu, desktop shortcut, *Installed apps* entry and an autostart entry for the update helper. Everything is per-user. The Linux version is the same program without WebView2 (see *Where things live*).
 2. **The engine** is [Spicetify CLI](https://github.com/spicetify/cli). Moggtify downloads the latest release from GitHub, or updates the one you already have, and runs it in hidden processes, so you never see a terminal.
 3. **The Marketplace** comes from its official GitHub release and is registered as a Spicetify custom app, together with the starter set.
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
 5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon next to the Marketplace. The Hub renders into it.
 6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second.
-7. **The update helper** (`Moggtify.exe --background`) starts with Windows, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
+7. **The update helper** (`Moggtify.exe --background`) starts when you log in, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
 
 <details>
 <summary><b>Where things live</b></summary>
@@ -242,6 +271,18 @@ flowchart LR
 | Spotify, patched in place | `%APPDATA%\Spotify` |
 | Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Moggtify` |
 | Autostart (update helper) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Moggtify` |
+
+On Linux:
+
+| What | Where |
+|---|---|
+| Moggtify, settings and update downloads | `~/.local/share/moggtify` (the program is `bin/moggtify`) |
+| App menu, terminal command | `~/.local/share/applications/moggtify.desktop`, `~/.local/bin/moggtify` |
+| Autostart (update helper) | `~/.config/autostart/moggtify.desktop` |
+| Spicetify engine, data and backup | `~/.spicetify`, `~/.config/spicetify`, `~/.local/state/spicetify` |
+| Spotify, patched in place | where it's installed, e.g. `/usr/share/spotify` or Flatpak's `…/com.spotify.Client/…/files/extra/share/spotify` |
+
+On Linux the window is a page that the program serves on `127.0.0.1` with a random token; it stops when the window is closed. Spotify's files are made writable with `chmod` through `sudo` (terminal) or `pkexec` (window), the same commands Spicetify's own guide uses. Everything else runs as you.
 
 </details>
 
@@ -259,6 +300,8 @@ flowchart LR
 | `Moggtify.exe --apply-update --from <old exe>` | Installs a downloaded update over the running version (started by the updater). |
 | `Moggtify.exe --dump-extension <file>` | Writes the in-Spotify bundle to a file (development). |
 
+On Linux the same flags work, plus `moggtify install | repair | uninstall | status | version | help` (`--no-launch` keeps Spotify closed after install or repair).
+
 </details>
 
 ## Build from source
@@ -269,6 +312,12 @@ You need Windows 10 or 11, [Go](https://go.dev/dl/) (version in [`go.mod`](go.mo
 git clone https://github.com/caedesdev/moggtify
 cd moggtify
 .\build.ps1          # → dist\Moggtify.exe
+```
+
+For Linux, on any system with Go:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
 ```
 
 `build.ps1` draws the icons if they're missing (`tools/make-icon.ps1`), installs [go-winres](https://github.com/tc-hib/go-winres) if needed to embed icon, manifest and version info, then builds a static GUI binary without a console (`CGO_ENABLED=0`, `-trimpath -ldflags "-s -w -H windowsgui"`).
@@ -313,34 +362,41 @@ The first command writes a preview to open in any browser; add a query such as `
 
 - `go run . --dump-extension dist/moggtify.js` writes the in-Spotify bundle exactly as Install would.
 - Set `MOGG_DEBUG=1` before starting the loader to enable the WebView2 DevTools.
+- Set `MOGG_UI=browser` to get the Linux-style window on Windows: the same page, served on `127.0.0.1` and opened in your browser. `MOGG_NO_BROWSER=1` only prints its address.
+- `tools/linux-e2e.sh` is the Linux end-to-end test CI runs: it installs the real Spotify package, then install, the helper after a Spotify update, repair, the window and uninstall. It changes the system, so run it only in a throwaway VM.
 
 ## Project layout
 
 ```text
-main.go             entry point: window, single-instance lock, command-line flags
+main.go             entry point: command-line flags; main_*.go opens the window per system
 app.go              loader ↔ Go bridge: mogg_* functions, progress/done/error events
+webui.go            the window on Linux: the loader page on 127.0.0.1, token-checked calls, live events
+cli.go              Linux terminal commands: install, repair, uninstall, status
 engine.go           downloads and drives Spicetify, installs the Marketplace, patch/restore
 catalog.go          the curated extensions and apps, builds the moggtify.js bundle
 updater.go          finds, downloads, verifies and installs new Moggtify releases
 bridge.go           token-protected 127.0.0.1 API that Spotify uses for update status
 sharing.go          config export/import: switches extensions and apps, saves files to Downloads
 spotify.go          finds Spotify, reads its patch status, closes and starts it
+spotifyfind.go      where Spotify lives on Linux (packages, Flatpak, spotify-launcher)
 setup.go            self-install, shortcuts, Installed apps entry, autostart, uninstall
 watcher.go          the update helper: re-applies after Spotify updates, runs the updater
 paths.go            version, folders, config.json, file helpers
-winapi.go           Win32 helpers: DPI, dark title bar, message box, shell open
+*_windows.go        Windows parts: WebView2 window, registry, mutexes, Win32 helpers (winapi_windows.go)
+*_linux.go          Linux parts: desktop entries, flock locks, signals, write access (perm_linux.go)
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + update notice), together.js (Listen together),
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
-tools/              make-icon.ps1, check-designs.mjs (design + contrast check),
+tools/              make-icon.ps1, check-designs.mjs (design + contrast check), linux-e2e.sh,
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres
 docs/screenshots/   images used in this README
 docs/brand/         logo, glyph, lockup and the social preview image
 .github/            CI and release workflows, bug report form, pull request template
 build.ps1           release build → dist\Moggtify.exe
+install.sh          the Linux one-line installer: download, verify, `moggtify install`
 ```
 
 ## Contributing

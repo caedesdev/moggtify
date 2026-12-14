@@ -33,9 +33,16 @@ func TestReleaseFromAPI(t *testing.T) {
 	defer srv.Close()
 	pointAt(t, srv)
 
+	// Both platforms' files are in a release; each build takes its own.
+	other := map[string]string{"Moggtify.exe": "Moggtify-linux-amd64"}[releaseAsset]
+	if other == "" {
+		other = "Moggtify.exe"
+	}
 	body = `{"tag_name":"v9.8.7","body":"## What's new\r\n- faster","html_url":"https://x/tag/v9.8.7",
-	  "assets":[{"name":"Moggtify.exe","browser_download_url":"https://x/a.exe","size":123},
-	            {"name":"Moggtify.exe.sha256","browser_download_url":"https://x/a.sha256"}]}`
+	  "assets":[{"name":"` + other + `","browser_download_url":"https://x/other","size":7},
+	            {"name":"` + other + `.sha256","browser_download_url":"https://x/other.sha256"},
+	            {"name":"` + releaseAsset + `","browser_download_url":"https://x/a.exe","size":123},
+	            {"name":"` + releaseAsset + `.sha256","browser_download_url":"https://x/a.sha256"}]}`
 	r, err := fetchLatestRelease()
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +57,7 @@ func TestReleaseFromAPI(t *testing.T) {
 		t.Error("9.8.7 should be newer than " + AppVersion)
 	}
 
-	body = `{"tag_name":"v9.9.9-beta","prerelease":true,"assets":[{"name":"Moggtify.exe","browser_download_url":"x"}]}`
+	body = `{"tag_name":"v9.9.9-beta","prerelease":true,"assets":[{"name":"` + releaseAsset + `","browser_download_url":"x"}]}`
 	if _, err := releaseFromAPI(); !errors.Is(err, errNoRelease) {
 		t.Errorf("prerelease must be ignored, got %v", err)
 	}
@@ -77,14 +84,14 @@ func TestReleaseFromRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Version != "3.2.1" || r.exeURL != srv.URL+"/download/v3.2.1/Moggtify.exe" || r.sumURL != srv.URL+"/download/v3.2.1/Moggtify.exe.sha256" {
+	if r.Version != "3.2.1" || r.exeURL != srv.URL+"/download/v3.2.1/"+releaseAsset || r.sumURL != srv.URL+"/download/v3.2.1/"+releaseAsset+".sha256" {
 		t.Errorf("unexpected release %+v", r)
 	}
 }
 
 func TestDownloadReleaseVerifiesChecksum(t *testing.T) {
 	fakeEnv(t)
-	exe := append([]byte("MZ"), []byte(strings.Repeat("moggtify", 5000))...)
+	exe := append([]byte(exeMagic), []byte(strings.Repeat("moggtify", 5000))...)
 	sum := sha256.Sum256(exe)
 	good := hex.EncodeToString(sum[:])
 	var sumFile string
@@ -117,7 +124,7 @@ func TestDownloadReleaseVerifiesChecksum(t *testing.T) {
 	}
 
 	// tampered download
-	payload = append([]byte("MZ"), []byte(strings.Repeat("evil", 100))...)
+	payload = append([]byte(exeMagic), []byte(strings.Repeat("evil", 100))...)
 	os.Remove(path)
 	if _, err := downloadRelease(rel, nil); err == nil {
 		t.Error("a download that doesn't match the checksum must be rejected")

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -108,7 +109,7 @@ func localApps() []CatalogItem {
 		if !d.IsDir() || isBundledApp(d.Name()) {
 			continue
 		}
-		out = append(out, CatalogItem{ID: d.Name(), Name: d.Name(), Description: "Local custom app · CustomApps\\" + d.Name(), Icon: "app", Source: "local"})
+		out = append(out, CatalogItem{ID: d.Name(), Name: d.Name(), Description: "Local custom app · " + filepath.Join("CustomApps", d.Name()), Icon: "app", Source: "local"})
 	}
 	return out
 }
@@ -135,7 +136,8 @@ type clientConfig struct {
 	Apps       []CatalogItem   `json:"apps"`       // active custom apps
 	Repo       string          `json:"repo"`
 	Releases   string          `json:"releases"` // GitHub API, used when the bridge is unreachable
-	Download   string          `json:"download"` // latest Moggtify.exe
+	Download   string          `json:"download"` // latest Moggtify.exe (Moggtify-linux-amd64 on Linux)
+	Platform   string          `json:"platform"` // windows | linux
 	Page       string          `json:"page"`     // route of the Moggtify page app
 	Bridge     *bridgeConfig   `json:"bridge,omitempty"`
 	Catalog    catalogRefs     `json:"catalog"` // everything a profile may switch on or off
@@ -188,6 +190,7 @@ func buildExtras(cfg Config) []byte {
 		Repo:       RepoURL,
 		Releases:   releaseAPI,
 		Download:   RepoURL + "/releases/latest/download/" + releaseAsset,
+		Platform:   runtime.GOOS,
 		Page:       "/" + pageApp,
 		Catalog:    catalogRefs{Extensions: refsOf(bundledExtensions), Apps: refsOf(bundledApps)},
 		Together:   togetherConfig{Server: TogetherServer},

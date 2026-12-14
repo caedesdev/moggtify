@@ -16,6 +16,15 @@ func fakeEnv(t *testing.T) string {
 	root := t.TempDir()
 	t.Setenv("APPDATA", filepath.Join(root, "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(root, "Local"))
+	// Linux: home and the XDG folders.
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "home", ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "home", ".local", "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "home", ".local", "state"))
+	// Spotify itself: on Windows this is the default anyway, on Linux it
+	// keeps the tests away from /usr/share/spotify.
+	t.Setenv("MOGG_SPOTIFY_DIR", filepath.Join(root, "Roaming", "Spotify"))
+	t.Setenv("MOGG_SPOTIFY_PREFS", filepath.Join(root, "Roaming", "Spotify", "prefs"))
 	return root
 }
 
@@ -204,6 +213,7 @@ func TestRestoreVanillaFromBackupWithoutEngine(t *testing.T) {
 }
 
 func TestEngineLockIsExclusive(t *testing.T) {
+	fakeEnv(t)
 	inside := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan error, 1)

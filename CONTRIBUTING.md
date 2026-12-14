@@ -16,6 +16,8 @@ Moggtify patches a real application, so please be careful while developing.
   Copy-Item "$env:APPDATA\spicetify" "$HOME\mogg-backup\spicetify" -Recurse   # if it exists
   ```
 
+- On Linux, use a throwaway VM. [`tools/linux-e2e.sh`](tools/linux-e2e.sh) installs the Spotify package and changes its files, so it refuses to run without passwordless `sudo`.
+
 ## Setup
 
 You need Windows 10 or 11, Git, [Go](https://go.dev/dl/) (version in [`go.mod`](go.mod)) and PowerShell 5.1 or later. For UI work, also Node.js 18+ and Microsoft Edge.
@@ -26,6 +28,8 @@ cd moggtify
 go test ./...
 .\build.ps1          # → dist\Moggtify.exe
 ```
+
+The Linux version builds on any system with Go: `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .` On Windows, `MOGG_UI=browser` shows its window (the loader page served on `127.0.0.1`) in your browser.
 
 The [project layout](README.md#project-layout) is in the README. Two contracts tie the pieces together:
 
@@ -104,7 +108,7 @@ go vet ./...
 go test ./...
 ```
 
-Unit tests point `%APPDATA%` and `%LOCALAPPDATA%` at a temp folder and never start or stop Spotify. If Node.js is on `PATH`, the generated bundle is also checked with `node --check`.
+Unit tests point `%APPDATA%` and `%LOCALAPPDATA%` (on Linux `HOME` and the XDG folders) at a temp folder and never start or stop Spotify. If Node.js is on `PATH`, the generated bundle is also checked with `node --check`. Also run `GOOS=linux go vet ./...`: CI tests both systems, and on Linux it runs [`tools/linux-e2e.sh`](tools/linux-e2e.sh) against the real Spotify package.
 
 The lobby server has its own tests: `npm test` in `together/` for the lobby rules, and an end-to-end run against `npm run dev`. To try Listen together with two people in the Spotify preview, see [together/README.md](together/README.md#run-it-locally).
 
@@ -147,7 +151,7 @@ go test -run SandboxSpotifyUpdate -v
 
 ## Code style
 
-- **Go:** `gofmt` (CI fails on unformatted files) and a clean `go vet`. Keep dependencies minimal: the only direct ones are `go-webview2` and `golang.org/x/sys`. Comments explain *why*, not *what*.
+- **Go:** `gofmt` (CI fails on unformatted files) and a clean `go vet`. Keep dependencies minimal: the only direct ones are `go-webview2` and `golang.org/x/sys`. Comments explain *why*, not *what*. Code that needs the system goes into `_windows.go` or `_linux.go` files; anything that can be tested anywhere (parsing, paths, the web window) stays in shared files.
 - **PowerShell:** scripts must run on Windows PowerShell 5.1. They are checked out with CRLF.
 - **HTML and JavaScript:** plain modern JS, no build step, no frameworks, 2-space indent.
 - **Whitespace:** [`.editorconfig`](.editorconfig) and [`.gitattributes`](.gitattributes) keep LF everywhere except PowerShell scripts.
@@ -156,7 +160,7 @@ go test -run SandboxSpotifyUpdate -v
 
 - One topic per pull request, with a short description of the user-visible change.
 - For UI changes, attach before/after screenshots from `screenshot.ps1`.
-- CI (gofmt, vet, tests, design check, build) must be green. Every CI run attaches the built `Moggtify.exe` as an artifact, so reviewers can try it.
+- CI (gofmt, vet, tests, design check, build, and on Linux the end-to-end run) must be green. Every CI run attaches the built `Moggtify.exe` and `Moggtify-linux-amd64` as artifacts, so reviewers can try them.
 
 ## Reporting bugs
 
@@ -172,6 +176,6 @@ Use the [bug report form](https://github.com/caedesdev/moggtify/issues/new/choos
    git push origin v1.1.0
    ```
 
-3. The **Release** workflow checks that the tag matches `AppVersion`, runs the tests, builds `Moggtify.exe` and publishes it with `Moggtify.exe.sha256` and generated release notes. Tags with a suffix, such as `v1.1.0-beta.1`, become pre-releases.
+3. The **Release** workflow checks that the tag matches `AppVersion`, runs the tests, builds `Moggtify.exe` and `Moggtify-linux-amd64` (the Linux file only after the end-to-end run passes) and publishes both with their `.sha256` files and generated release notes. Tags with a suffix, such as `v1.1.0-beta.1`, become pre-releases. The release notes start with the version's section from [`CHANGELOG.md`](CHANGELOG.md).
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

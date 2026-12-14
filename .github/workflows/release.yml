@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build & publish
+  windows:
+    name: Windows build
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -28,8 +28,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The exe reports AppVersion in Windows "Installed apps" and in the Hub,
-      # so a release must never ship with a different number.
+      # The program reports AppVersion in Windows "Installed apps" and in the
+      # Hub, so a release must never ship with a different number.
       - name: Check that the tag matches AppVersion
         env:
           TAG: ${{ github.ref_name }}
@@ -57,21 +57,89 @@ jobs:
         run: ./build.ps1
 
       - name: Checksum
-        id: checksum
         run: |
           $hash = (Get-FileHash dist/Moggtify.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path dist/Moggtify.exe.sha256 -Value "$hash  Moggtify.exe`n" -NoNewline -Encoding ascii
-          "sha256=$hash" >> $env:GITHUB_OUTPUT
-          "SHA-256 of ``Moggtify.exe``: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep the files for publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/Moggtify.exe
+            dist/Moggtify.exe.sha256
+          if-no-files-found: error
+
+  linux:
+    name: Linux build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build Moggtify-linux-amd64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
+
+      # The exact file that ships, against the real Spotify package.
+      - name: End-to-end with the real Spotify
+        run: bash tools/linux-e2e.sh dist/Moggtify-linux-amd64
+
+      - name: Checksum
+        working-directory: dist
+        run: sha256sum Moggtify-linux-amd64 > Moggtify-linux-amd64.sha256
+
+      - name: Keep the files for publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/Moggtify-linux-amd64
+            dist/Moggtify-linux-amd64.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Collect the files
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          SHA256: ${{ steps.checksum.outputs.sha256 }}
         run: |
-          $files = 'dist/Moggtify.exe', 'dist/Moggtify.exe.sha256'
+          $names = 'Moggtify.exe', 'Moggtify.exe.sha256', 'Moggtify-linux-amd64', 'Moggtify-linux-amd64.sha256'
+          $files = $names | ForEach-Object { Join-Path dist $_ }
+          foreach ($f in $files) { if (-not (Test-Path $f)) { Write-Output "::error::$f is missing"; exit 1 } }
+          $sum = @{}
+          foreach ($n in 'Moggtify.exe', 'Moggtify-linux-amd64') {
+            $sum[$n] = (Get-Content (Join-Path dist "$n.sha256") -Raw).Substring(0, 64)
+            "SHA-256 of ``$n``: ``$($sum[$n])``" >> $env:GITHUB_STEP_SUMMARY
+          }
+
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             # The release already exists (drafted in the web UI, or a re-run): refresh its files.
@@ -92,11 +160,17 @@ jobs:
             if ($changes[0]) { $changes = @("## What's new", '') + $changes + @('') } else { $changes = @() }
           }
           @($changes) + @(
-            'Download **Moggtify.exe** below, run it and click **Install**. Already on 1.2.0 or later? Moggtify updates itself.'
-            ''
+            '**Windows:** download **Moggtify.exe** below, run it and click **Install**. Already on 1.2.0 or later? Moggtify updates itself.'
             'Windows SmartScreen may warn because the exe is not code-signed: click **More info**, then **Run anyway**.'
             ''
-            "SHA-256 of ``Moggtify.exe``: ``$env:SHA256``"
+            '**Linux** (64-bit; Spotify from Flathub, your package manager, the AUR or spotify-launcher, not Snap):'
+            ''
+            '```sh'
+            'curl -fsSL https://raw.githubusercontent.com/caedesdev/moggtify/main/install.sh | sh'
+            '```'
+            ''
+            "SHA-256 of ``Moggtify.exe``: ``$($sum['Moggtify.exe'])``"
+            "SHA-256 of ``Moggtify-linux-amd64``: ``$($sum['Moggtify-linux-amd64'])``"
           ) | Set-Content -Path $notes -Encoding utf8
           $extra = @()
           if ($env:TAG -like '*-*') { $extra += '--prerelease' }

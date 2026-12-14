@@ -1,8 +1,8 @@
+//go:build windows
+
 package main
 
 import (
-	"os/exec"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -67,12 +67,4 @@ func openPath(p string) {
 	verb, _ := windows.UTF16PtrFromString("open")
 	target, _ := windows.UTF16PtrFromString(p)
 	procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
-}
-
-func launchDetached(exe string, args ...string) {
-	cmd := exec.Command(exe, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200}
-	if cmd.Start() == nil {
-		_ = cmd.Process.Release()
-	}
 }

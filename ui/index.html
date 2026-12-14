@@ -545,6 +545,7 @@ const msgOf = (e) => (e && e.message) || (typeof e === "string" ? e : JSON.strin
 
 /* ================================================================ state */
 let S = null;          // last State from the app
+const isLinux = () => !!(S && S.platform === "linux");
 let op = null;         // running / last operation
 let cur = null;        // current view element
 let viewName = "";
@@ -568,7 +569,7 @@ function kindOf(s) {
 
 /* ---------------------------------------------------------------- copy */
 function homeModel(s) {
-  const k = kindOf(s), sp = (s && s.spotify) || {}, inst = !!(s && s.installed);
+  const k = kindOf(s), sp = (s && s.spotify) || {}, inst = !!(s && s.installed), LINUX = !!(s && s.platform === "linux");
   const ver = sp.version ? "Spotify " + sp.version : "Spotify";
   const reinstall = { label: "Reinstall", sub: "Run the full setup again" };
   const repairOn = { label: "Repair", sub: "Update the engine and re-apply the mod" };
@@ -597,11 +598,18 @@ function homeModel(s) {
     },
     nospotify: {
       chip: ["bad", "Missing", "Spotify desktop app not found"], hl: ["first things first –", "get", "Spotify."],
-      lead: "Moggtify mods the Spotify desktop app, which isn't on this PC yet. Get it, open it once, then come back.",
+      lead: LINUX
+        ? "Moggtify mods the Spotify desktop app, which isn't on this computer yet. Get it from Flathub or spotify.com, open it once and sign in, then come back."
+        : "Moggtify mods the Spotify desktop app, which isn't on this PC yet. Get it, open it once, then come back.",
       get: true,
       acts: { install: { label: "Install Moggtify", sub: "Needs the Spotify desktop app", off: true }, repair: { label: "Repair", sub: inst ? "Needs the Spotify desktop app" : "Available after install", off: true }, uninstall: delOff },
     },
-    store: {
+    store: LINUX ? {
+      chip: ["bad", "Snap", "Snap version found"], hl: ["almost there –", "swap your", "Spotify."],
+      lead: "The Snap version keeps its files read-only, so it can't be modded. Get Spotify from Flathub or spotify.com instead.",
+      get: true,
+      acts: { install: { label: "Install Moggtify", sub: "Needs Spotify from Flathub or spotify.com", off: true }, repair: { label: "Repair", sub: inst ? "Needs Spotify from Flathub or spotify.com" : "Available after install", off: true }, uninstall: delOff },
+    } : {
       chip: ["bad", "Store", "Microsoft Store version found"], hl: ["almost there –", "swap your", "Spotify."],
       lead: "The Microsoft Store version locks its files, so it can't be modded. Get Spotify from spotify.com instead.",
       get: true,
@@ -666,7 +674,8 @@ const V = {
       <div class="now ent" style="--i:2" id="pnow"><span>Getting ready …</span></div>
       <div class="bar ent" style="--i:3"><i id="pbar"></i></div>
       <ol class="steps">${op.steps.map((s, k) => `<li class="st ent" style="--i:${4 + k}" data-step="${esc(s.id)}"><span class="ind">${I.check}</span><span class="lb">${esc(s.label)}</span><span class="dt"></span></li>`).join("")}</ol>
-      <div class="hint ent" style="--i:${4 + n}">${I.restart}${op.name === "uninstall" ? "Spotify restarts in its original look when this is done." : op.name === "update" ? "Moggtify closes and opens again on the new version." : "Spotify closes and restarts on its own – no need to touch it."}</div>`;
+      <div class="hint ent" style="--i:${4 + n}">${I.restart}${op.name === "uninstall" ? "Spotify restarts in its original look when this is done." : op.name === "update" ? "Moggtify closes and opens again on the new version." : "Spotify closes and restarts on its own – no need to touch it."}</div>
+      ${isLinux() && S.spotify && S.spotify.found && S.spotify.writable === false && op.name !== "update" ? `<div class="hint ent" style="--i:${5 + n}">${I.shield}Spotify's files belong to the system: enter your password once when Linux asks, so Moggtify can change them.</div>` : ""}`;
   },
   error() {
     const n = op.steps.length, idx = Math.max(0, op.steps.findIndex((s) => s.id === op.failed));
@@ -698,7 +707,7 @@ const V = {
   bye() {
     return `${chipHTML(["dim", "Removed", "Spotify is back to the original"], 0)}
       ${hlHTML(["all cleaned up –", "see you", "soon."], 1)}
-      <p class="lead ent" style="--i:4">Moggtify has been removed from this PC and Spotify is back to its original look. Thanks for trying it.</p>
+      <p class="lead ent" style="--i:4">Moggtify has been removed from this ${isLinux() ? "computer" : "PC"} and Spotify is back to its original look. Thanks for trying it.</p>
       <div class="btns ent" style="--i:5"><button class="btn light" data-close>Close</button></div>`;
   },
 };

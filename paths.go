@@ -13,37 +13,16 @@ import (
 
 const (
 	AppName    = "Moggtify"
-	AppVersion = "1.5.1"
+	AppVersion = "1.6.0"
 	RepoURL    = "https://github.com/caedesdev/moggtify"
 	// TogetherServer is the lobby server for Listen together (together/ in
 	// this repository, a Cloudflare Worker), as wss://…. Empty: no Together tab.
 	TogetherServer = "wss://moggtify-together.moggtify-together.workers.dev"
 )
 
-func localAppData() string {
-	if v := os.Getenv("LOCALAPPDATA"); v != "" {
-		return v
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, "AppData", "Local")
-}
-
-func roamingAppData() string {
-	if v := os.Getenv("APPDATA"); v != "" {
-		return v
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, "AppData", "Roaming")
-}
-
-// Moggtify's own data (config, webview cache).
-func dataDir() string        { return filepath.Join(localAppData(), AppName) }
-func configPath() string     { return filepath.Join(dataDir(), "config.json") }
-func webviewDataDir() string { return filepath.Join(dataDir(), "webview") }
-
-// Where the app installs itself.
-func installDir() string   { return filepath.Join(localAppData(), "Programs", AppName) }
-func installedExe() string { return filepath.Join(installDir(), AppName+".exe") }
+// Moggtify's own data (config, update downloads) lives in dataDir, the
+// program itself in installDir (paths_windows.go, paths_linux.go).
+func configPath() string { return filepath.Join(dataDir(), "config.json") }
 
 // Config is what the user picked in Moggtify. The Spicetify config file is
 // derived from it on every apply.

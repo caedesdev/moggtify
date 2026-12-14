@@ -3,8 +3,6 @@ package main
 import (
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 // The background helper starts at login (--background). It sleeps almost
@@ -15,29 +13,21 @@ import (
 //     and installs them when updates are set to automatic,
 //   - finishes an update that needed a full apply once Spotify is closed,
 //   - answers Moggtify inside Spotify through the local bridge.
+//
+// claimWatcher (watcher_windows.go, watcher_linux.go) makes sure only one
+// helper runs and lets the loader stop it.
 
 const (
-	watcherMutex = `Local\MoggtifyWatcher`
-	watcherStop  = `Local\MoggtifyWatcherStop`
-
 	firstUpdateCheck = 45 * time.Second
 	updateInterval   = 6 * time.Hour
 )
 
 func runBackgroundWatcher() {
-	name, _ := windows.UTF16PtrFromString(watcherMutex)
-	m, err := windows.CreateMutex(nil, false, name)
-	if err != nil { // includes ERROR_ALREADY_EXISTS
-		return
+	h, ok := claimWatcher()
+	if !ok {
+		return // another helper is running
 	}
-	defer windows.CloseHandle(m)
-
-	stopName, _ := windows.UTF16PtrFromString(watcherStop)
-	stop, err := windows.CreateEvent(nil, 1, 0, stopName)
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(stop)
+	defer h.release()
 
 	cleanupUpdates()
 	cleanupOldExes()
@@ -50,7 +40,7 @@ func runBackgroundWatcher() {
 	var handedOver atomic.Bool
 	up := newUpdater(func() {
 		handedOver.Store(true)
-		_ = windows.SetEvent(stop)
+		h.stopSelf()
 	})
 	if srv := startBridge(&bridge{token: cfg.BridgeToken, up: up, restart: restartWithApply}); srv != nil {
 		defer srv.Close()
@@ -79,8 +69,11 @@ func runBackgroundWatcher() {
 			if err == nil {
 				cfg.PendingApply = false
 				_ = saveConfig(cfg)
-			} else if wasRunning && len(spotifyPIDs()) == 0 {
-				_ = startSpotify() // never leave the user without music
+			} else {
+				onReapplyFailed(err)
+				if wasRunning && len(spotifyPIDs()) == 0 {
+					_ = startSpotify() // never leave the user without music
+				}
 			}
 		} else if cfg.PendingApply && status == "patched" && len(spotifyPIDs()) == 0 {
 			// An update went live while Spotify was open and needs one full
@@ -108,8 +101,7 @@ func runBackgroundWatcher() {
 		return
 	}
 	for {
-		ev, _ := windows.WaitForSingleObject(stop, 30000)
-		if ev == windows.WAIT_OBJECT_0 {
+		if h.wait(30 * time.Second) {
 			if handedOver.Load() {
 				// Give the bridge a moment to tell Spotify what's happening.
 				time.Sleep(time.Second)
@@ -138,23 +130,12 @@ func restartWithApply() error {
 
 var watcherStopRequested atomic.Bool
 
-func stopBackgroundWatcher() {
-	name, _ := windows.UTF16PtrFromString(watcherStop)
-	h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
-	if err != nil {
-		return
-	}
-	watcherStopRequested.Store(true)
-	_ = windows.SetEvent(h)
-	windows.CloseHandle(h)
-}
-
 func startBackgroundWatcher() {
 	if !exists(installedExe()) {
 		return
 	}
-	// A helper we just asked to stop still holds the mutex (and the signalled
-	// stop event) for a moment; a new one started now would quit at once.
+	// A helper we just asked to stop still holds its lock for a moment; a
+	// new one started now would quit at once.
 	if watcherStopRequested.Load() {
 		waitForWatcherExit(10 * time.Second)
 	}

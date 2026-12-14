@@ -12,14 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 const configMark = "config"
@@ -66,13 +62,9 @@ func applyConfigItems(cfg *Config, exts, apps *[]string) bool {
 	return changed
 }
 
-// configExportDir is where saved configs go. A variable so tests can redirect it.
-var configExportDir = func() string {
-	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil && p != "" {
-		return p
-	}
-	return filepath.Join(os.Getenv("USERPROFILE"), "Downloads")
-}
+// configExportDir is where saved configs go: the Downloads folder. A
+// variable so tests can redirect it.
+var configExportDir = defaultExportDir
 
 var configNameRe = regexp.MustCompile(`[^\p{L}\p{N} _.-]+`)
 
@@ -120,14 +112,4 @@ func exportConfigFile(name string, raw []byte) (string, error) {
 		return "", fmt.Errorf("Couldn't save the config (%v).", err)
 	}
 	return path, nil
-}
-
-// revealFile opens Explorer with the file selected.
-func revealFile(path string) {
-	if noProcessControl {
-		return
-	}
-	cmd := exec.Command("explorer.exe")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `explorer.exe /select,"` + path + `"`}
-	_ = cmd.Start()
 }

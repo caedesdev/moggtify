@@ -1,0 +1,172 @@
+//go:build linux
+
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const spotifyDownloadPage = "https://www.spotify.com/download/linux/"
+
+// currentSpotify is the Spotify install Moggtify works on.
+// MOGG_SPOTIFY_DIR (and MOGG_SPOTIFY_PREFS) point it elsewhere for tests.
+func currentSpotify() spotifyInstall {
+	nativePrefs := filepath.Join(configHome(), "spotify", "prefs")
+	if v := os.Getenv("MOGG_SPOTIFY_DIR"); v != "" {
+		s := spotifyInstall{Dir: v, Kind: installKind(v), Prefs: os.Getenv("MOGG_SPOTIFY_PREFS")}
+		if s.Prefs == "" {
+			s.Prefs = nativePrefs
+			if s.Kind == "flatpak" {
+				s.Prefs = filepath.Join(homeDir(), ".var", "app", flatpakID, "config", "spotify", "prefs")
+			}
+		}
+		return s
+	}
+	list := spotifyInstalls(homeDir(), configHome())
+	// Like the engine: a spotify program on PATH that leads to an install
+	// comes first.
+	if p, err := exec.LookPath("spotify"); err == nil {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			dir := filepath.Dir(real)
+			list = append([]spotifyInstall{{Dir: dir, Kind: installKind(dir), Prefs: nativePrefs}}, list...)
+		}
+	}
+	if s, ok := pickSpotify(list, exists); ok {
+		return s
+	}
+	return spotifyInstall{Dir: "/usr/share/spotify", Kind: "native", Prefs: nativePrefs}
+}
+
+func spotifyDir() string { return currentSpotify().Dir }
+func spotifyExe() string { return filepath.Join(spotifyDir(), "spotify") }
+
+// spotifyVersion comes from the prefs file: Spotify notes the version it
+// last started with.
+func spotifyVersion() string {
+	b, err := os.ReadFile(currentSpotify().Prefs)
+	if err != nil {
+		return ""
+	}
+	return prefsValue(string(b), "app.last-launched-version")
+}
+
+// lockedSpotify: the Snap build is read-only, Spicetify can't patch it.
+func lockedSpotify() bool {
+	return exists("/snap/bin/spotify") || exists("/var/lib/snapd/snap/bin/spotify")
+}
+
+// spotifyWritable reports whether this user may change Spotify's interface
+// files: the Spotify folder itself and everything in Apps/.
+func spotifyWritable() bool {
+	dir := spotifyDir()
+	if unix.Access(dir, unix.W_OK) != nil {
+		return false
+	}
+	ok := true
+	_ = filepath.WalkDir(filepath.Join(dir, "Apps"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || unix.Access(p, unix.W_OK) != nil {
+			ok = false
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return ok
+}
+
+/* ---- processes ---- */
+
+// spotifyPIDs lists this user's Spotify processes (Flatpak ones included).
+func spotifyPIDs() []int {
+	if noProcessControl {
+		return nil
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	uid := uint32(os.Getuid())
+	var pids []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		comm, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		if err != nil || strings.TrimSpace(string(comm)) != "spotify" {
+			continue
+		}
+		var st syscall.Stat_t
+		if syscall.Stat("/proc/"+e.Name(), &st) != nil || st.Uid != uid {
+			continue
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// closeSpotify asks Spotify to quit, then makes sure it's gone.
+func closeSpotify() (wasRunning bool) {
+	if len(spotifyPIDs()) == 0 {
+		return false
+	}
+	signalAll := func(sig syscall.Signal) {
+		for _, pid := range spotifyPIDs() {
+			_ = syscall.Kill(pid, sig)
+		}
+	}
+	gone := func(d time.Duration) bool {
+		deadline := time.Now().Add(d)
+		for len(spotifyPIDs()) > 0 {
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return true
+	}
+	signalAll(syscall.SIGTERM)
+	if !gone(5 * time.Second) {
+		signalAll(syscall.SIGKILL)
+		gone(3 * time.Second)
+	}
+	time.Sleep(350 * time.Millisecond)
+	return true
+}
+
+// startSpotify starts Spotify the way its install expects: Flatpak through
+// flatpak, spotify-launcher through the launcher.
+func startSpotify() error {
+	if noProcessControl {
+		return nil
+	}
+	s := currentSpotify()
+	var cmd *exec.Cmd
+	switch s.Kind {
+	case "flatpak":
+		if p, err := exec.LookPath("flatpak"); err == nil {
+			cmd = exec.Command(p, "run", flatpakID)
+		}
+	case "launcher":
+		if p, err := exec.LookPath("spotify-launcher"); err == nil {
+			cmd = exec.Command(p)
+		}
+	}
+	if cmd == nil {
+		if !exists(spotifyExe()) {
+			return errors.New("spotify not found")
+		}
+		cmd = exec.Command(spotifyExe())
+		cmd.Dir = s.Dir
+	}
+	return startDetached(cmd)
+}

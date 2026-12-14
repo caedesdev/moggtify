@@ -1,15 +1,21 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/jchv/go-webview2"
 )
+
+// window is where the loader page runs: a WebView2 window on Windows
+// (main_windows.go), the browser on Linux (webui.go).
+type window interface {
+	Bind(name string, fn any) error // exposes fn to the page as window[name]
+	Emit(name string, payload any)  // calls window.__mogg(name, payload) in the page
+	Quit()                          // closes the window
+}
 
 // App is the bridge between the loader window and the engine. The loader
 // does exactly three things – install, repair, delete – everything else
@@ -34,7 +40,7 @@ import (
 //	error    {op, message, state: State}
 //	update   {available, release, error}
 type App struct {
-	w            webview2.WebView
+	w            window
 	mode         string
 	busy         atomic.Bool
 	deleteOnExit bool
@@ -46,6 +52,7 @@ type App struct {
 type State struct {
 	Version   string            `json:"version"`
 	Mode      string            `json:"mode"`      // "" or "uninstall" (opened from Windows settings)
+	Platform  string            `json:"platform"`  // windows | linux
 	Spotify   SpotifyInfo       `json:"spotify"`   // found, store, version, running, status
 	Installed bool              `json:"installed"` // Moggtify is installed on this PC
 	Active    bool              `json:"active"`    // Spotify is currently modded
@@ -68,6 +75,7 @@ func (a *App) state() State {
 	return State{
 		Version:   AppVersion,
 		Mode:      a.mode,
+		Platform:  runtime.GOOS,
 		Spotify:   sp,
 		Installed: appInstalled(),
 		Active:    sp.Status == "patched",
@@ -86,13 +94,7 @@ var updateSteps = []Step{
 	{"handover", "Install and restart Moggtify"},
 }
 
-func (a *App) emit(name string, payload any) {
-	n, _ := json.Marshal(name)
-	b, _ := json.Marshal(payload)
-	a.w.Dispatch(func() {
-		a.w.Eval("window.__mogg&&window.__mogg(" + string(n) + "," + string(b) + ")")
-	})
-}
+func (a *App) emit(name string, payload any) { a.w.Emit(name, payload) }
 
 // run executes fn in the background, guarding against parallel operations.
 func (a *App) run(op string, fn func(p progressFn) error) error {
@@ -116,9 +118,10 @@ func (a *App) run(op string, fn func(p progressFn) error) error {
 }
 
 // activate runs the full setup and remembers that Spotify should stay modded.
-func activate(cfg *Config, p progressFn) error {
+// launch starts Spotify at the end even if it wasn't running.
+func activate(cfg *Config, p progressFn, launch bool) error {
 	ensureBridgeToken(cfg) // baked into moggtify.js, so Spotify can reach the helper
-	err := withEngineLock(2*time.Minute, func() error { return setupAll(cfg, p, true) })
+	err := withEngineLock(2*time.Minute, func() error { return setupAll(cfg, p, launch) })
 	if err == nil {
 		cfg.Patched = true
 	}
@@ -138,43 +141,18 @@ func (a *App) bind() {
 
 	must(a.w.Bind("mogg_state", func() State { return a.state() }))
 
-	// Install: the app itself, the engine, the Marketplace and the mod.
 	must(a.w.Bind("mogg_install", func() error {
-		return a.run("install", func(p progressFn) error {
-			cfg := loadConfig()
-			cfg.AutoReapply = true
-			cfg.Rev = time.Now().UnixMilli()
-			p("app", "run", "")
-			if err := saveConfig(cfg); err != nil {
-				return err
-			}
-			if err := installApp(InstallOptions{Desktop: true, AutoReapply: true}); err != nil {
-				return err
-			}
-			p("app", "done", "")
-			return activate(&cfg, p)
-		})
+		return a.run("install", func(p progressFn) error { return doInstall(p, true) })
 	}))
 
-	// Repair: newest engine + Marketplace, re-sync, re-patch. Also the fix
-	// after a Spotify update. It refreshes the installed copy too, so the
-	// background helper that keeps the mod alive is always the newest one.
 	must(a.w.Bind("mogg_repair", func() error {
-		return a.run("repair", func(p progressFn) error {
-			cfg := loadConfig()
-			cfg.AutoReapply = true
-			cfg.Rev = time.Now().UnixMilli()
-			if err := installApp(InstallOptions{Desktop: exists(desktopShortcut()), AutoReapply: true}); err != nil {
-				return err
-			}
-			return activate(&cfg, p)
-		})
+		return a.run("repair", func(p progressFn) error { return doRepair(p, true) })
 	}))
 
-	// Delete: restore Spotify and remove Moggtify from this PC.
+	// Delete: restore Spotify and remove Moggtify from this computer.
 	must(a.w.Bind("mogg_uninstall", func() error {
 		return a.run("uninstall", func(p progressFn) error {
-			if err := withEngineLock(2*time.Minute, func() error { return uninstallApp(p) }); err != nil {
+			if err := doUninstall(p); err != nil {
 				return err
 			}
 			a.deleteOnExit = true
@@ -237,7 +215,7 @@ func (a *App) bind() {
 			p("handover", "done", "")
 			go func() {
 				time.Sleep(900 * time.Millisecond)
-				a.w.Dispatch(func() { a.w.Terminate() })
+				a.w.Quit()
 			}()
 			return nil
 		})
@@ -253,7 +231,7 @@ func (a *App) bind() {
 	must(a.w.Bind("mogg_open", func(kind string) {
 		switch kind {
 		case "download":
-			openPath("https://www.spotify.com/download/windows/")
+			openPath(spotifyDownloadPage)
 		case "spicetify":
 			openPath("https://spicetify.app/")
 		case "repo":
@@ -263,5 +241,40 @@ func (a *App) bind() {
 		}
 	}))
 
-	must(a.w.Bind("mogg_quit", func() { a.w.Terminate() }))
+	must(a.w.Bind("mogg_quit", func() { a.w.Quit() }))
+}
+
+// doInstall installs the app itself, the engine, the Marketplace and the mod.
+func doInstall(p progressFn, launch bool) error {
+	cfg := loadConfig()
+	cfg.AutoReapply = true
+	cfg.Rev = time.Now().UnixMilli()
+	p("app", "run", "")
+	if err := saveConfig(cfg); err != nil {
+		return err
+	}
+	if err := installApp(InstallOptions{Desktop: true, AutoReapply: true}); err != nil {
+		return err
+	}
+	p("app", "done", "")
+	return activate(&cfg, p, launch)
+}
+
+// doRepair: newest engine + Marketplace, re-sync, re-patch. Also the fix
+// after a Spotify update. It refreshes the installed copy too, so the
+// background helper that keeps the mod alive is always the newest one.
+func doRepair(p progressFn, launch bool) error {
+	cfg := loadConfig()
+	cfg.AutoReapply = true
+	cfg.Rev = time.Now().UnixMilli()
+	if err := installApp(InstallOptions{Desktop: exists(desktopShortcut()), AutoReapply: true}); err != nil {
+		return err
+	}
+	return activate(&cfg, p, launch)
+}
+
+// doUninstall restores Spotify and removes Moggtify. The program folder goes
+// once the process ends (scheduleDelete).
+func doUninstall(p progressFn) error {
+	return withEngineLock(2*time.Minute, func() error { return uninstallApp(p) })
 }

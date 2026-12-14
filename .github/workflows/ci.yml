@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test & build
+    name: Windows
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -65,4 +65,44 @@ jobs:
         with:
           name: Moggtify
           path: dist/Moggtify.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: |
+          set -o pipefail
+          if ! go test ./... 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E '^(--- FAIL|[[:space:]]+[A-Za-z0-9_]+\.go:[0-9]+:)' "$RUNNER_TEMP/test.log" | head -n 20 |
+              while IFS= read -r line; do echo "::error title=go test::$line"; done
+            exit 1
+          fi
+
+      - name: Build Moggtify-linux-amd64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
+
+      # Installs Spotify from Spotify's own repository, then install, helper,
+      # repair, window and uninstall against it.
+      - name: End-to-end with the real Spotify
+        run: bash tools/linux-e2e.sh dist/Moggtify-linux-amd64
+
+      - name: Upload Moggtify-linux-amd64
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moggtify-linux
+          path: dist/Moggtify-linux-amd64
           if-no-files-found: error

@@ -11,6 +11,8 @@
  *   speed = <ms per step>        → default 450
  *   release = <version>          → mogg_check_update reports this newer release (e.g. 1.4.0)
  *   umode = auto | notify | off  → update mode in the state (default auto)
+ *   platform = windows | linux   → which system the loader runs on (default windows)
+ *   writable = 0                 → Linux: Spotify's files belong to the system (password hint)
  */
 (function () {
   // Make script errors visible in screenshots (preview builds only).
@@ -57,10 +59,11 @@
 
   function makeState() {
     const s = {
-      version: "1.5.1",
+      version: "1.6.0",
       updateMode: q.get("umode") || "auto",
       mode: q.get("mode") || "",
-      spotify: { found: true, store: false, dir: "", exe: "", version: "1.3.10.2586", running: true, status: "clean" },
+      platform: q.get("platform") || "windows",
+      spotify: { found: true, store: false, dir: "", exe: "", version: "1.3.10.2586", running: true, status: "clean", writable: q.get("writable") !== "0" },
       installed: false,
       active: false,
       engine: { installed: false, marketplace: false },

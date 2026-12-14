@@ -21,16 +21,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
-const (
-	releaseAsset    = AppName + ".exe"
-	releaseChecksum = AppName + ".exe.sha256"
-)
+// releaseAsset (platform_windows.go, platform_linux.go) is the release file
+// this build updates itself from; its checksum file sits next to it.
+var releaseChecksum = releaseAsset + ".sha256"
 
 // Variables, not constants, so tests can point them at a local server.
 var (
@@ -201,7 +197,7 @@ func downloadRelease(r *Release, progress func(float64)) (string, error) {
 	if err := os.MkdirAll(updateDir(), 0o755); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(updateDir(), fmt.Sprintf("%s-%s.exe", AppName, r.Version))
+	dst := filepath.Join(updateDir(), updateFileName(r.Version))
 	resp, err := downloadClient.Do(newRequest(r.exeURL))
 	if err != nil {
 		return "", fmt.Errorf("download failed – check your internet connection (%v)", err)
@@ -226,8 +222,8 @@ func downloadRelease(r *Release, progress func(float64)) (string, error) {
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			if len(head) < 2 {
-				head = append(head, buf[:min(n, 2)]...)
+			if len(head) < len(exeMagic) {
+				head = append(head, buf[:min(n, len(exeMagic)-len(head))]...)
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				f.Close()
@@ -257,14 +253,15 @@ func downloadRelease(r *Release, progress func(float64)) (string, error) {
 		os.Remove(tmp)
 		return "", errors.New("the download doesn't match the release's checksum, so it was thrown away – try again")
 	}
-	if len(head) < 2 || head[0] != 'M' || head[1] != 'Z' {
+	if string(head) != exeMagic {
 		os.Remove(tmp)
-		return "", errors.New("the download isn't a Windows program")
+		return "", errors.New("the download isn't a Moggtify program for this system")
 	}
 	os.Remove(dst)
 	if err := os.Rename(tmp, dst); err != nil {
 		return "", err
 	}
+	_ = os.Chmod(dst, 0o755)
 	progress(1)
 	return dst, nil
 }
@@ -274,7 +271,7 @@ func cleanupUpdates() {
 	files, _ := filepath.Glob(filepath.Join(updateDir(), "*"))
 	self := filepath.Clean(currentExe())
 	for _, f := range files {
-		if !strings.EqualFold(filepath.Clean(f), self) {
+		if !samePath(f, self) {
 			_ = os.Remove(f)
 		}
 	}
@@ -285,11 +282,10 @@ func launchUpdate(exe string, extra ...string) error {
 	args := append([]string{"--apply-update", "--from", AppVersion}, extra...)
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = filepath.Dir(exe)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-	if err := cmd.Start(); err != nil {
+	if err := startDetached(cmd); err != nil {
 		return fmt.Errorf("could not start the new version (%v)", err)
 	}
-	return cmd.Process.Release()
+	return nil
 }
 
 func flagValue(name string) string {
@@ -424,22 +420,6 @@ func engineInSync(cfg Config) bool {
 		}
 	}
 	return true
-}
-
-// waitForWatcherExit waits until no background helper holds its mutex.
-func waitForWatcherExit(timeout time.Duration) {
-	name, _ := windows.UTF16PtrFromString(watcherMutex)
-	deadline := time.Now().Add(timeout)
-	for {
-		h, err := windows.CreateMutex(nil, false, name)
-		if h != 0 {
-			windows.CloseHandle(h)
-		}
-		if err != windows.ERROR_ALREADY_EXISTS || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 }
 
 /* ---------------------------------------------------------------------- */

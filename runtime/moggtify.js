@@ -1961,7 +1961,7 @@
         el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "How Moggtify updates"), el("p", null, "Updates come straight from the official GitHub releases and are checked against their SHA-256 checksum."))),
         seg,
         helper ? null : el("div", { class: "mogg-note", style: "margin-top:14px" }, el("span", { html: ICONS.info }),
-          el("p", null, el("b", null, "The Moggtify helper isn't running. "), "It installs updates for you. Open the Moggtify app from the Start menu and click ", el("b", null, "Repair"), " to start it again."))));
+          el("p", null, el("b", null, "The Moggtify helper isn't running. "), "It installs updates for you. Open the Moggtify app from " + (CFG.platform === "linux" ? "your app menu" : "the Start menu") + " and click ", el("b", null, "Repair"), " to start it again."))));
 
       // About
       box.append(el("section", { class: "mogg-sec" },
