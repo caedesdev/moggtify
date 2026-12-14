@@ -2,7 +2,7 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
-## Unreleased
+## 1.5.0
 
 - New: Listen together. Start a lobby in the new Together tab, share the code, and everyone hears the same song at the same second. Spotify Free works too.
 - Everyone in the lobby can add songs, albums and playlists to its queue. The host decides whether everyone can play, pause and skip.
