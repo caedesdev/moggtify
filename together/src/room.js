@@ -1,0 +1,413 @@
+// Moggtify Together – what a lobby knows and how it changes.
+//
+// A lobby is one plain object. Every change goes through join(), apply() or
+// tick(), so the rules live in one place. Nothing in here talks to
+// Cloudflare, which keeps it testable with plain Node (see test/).
+//
+// No audio ever passes through here: every listener plays the song in their
+// own Spotify. The lobby only shares which song is on, where it is, whether
+// it's paused, and what comes next.
+
+export const LIMITS = {
+  members: 20,
+  queue: 150,            // songs added by people
+  context: 100,          // "next from <playlist>" after the queue
+  history: 20,
+  add: 150,              // songs in one add
+  name: 40,
+  text: 120,
+  graceMs: 120_000,      // an offline member keeps their spot (and host role) this long
+  idleMs: 24 * 3_600_000, // a lobby nobody touches goes away after this
+  maxDuration: 3 * 3_600_000,
+  banned: 50,
+};
+
+export const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
+export const CODE_LEN = 6;
+
+export function makeCode(random = Math.random) {
+  let s = "";
+  for (let i = 0; i < CODE_LEN; i++) s += CODE_CHARS[Math.floor(random() * CODE_CHARS.length) % CODE_CHARS.length];
+  return s;
+}
+
+// "7k2-p9x", " 7K2P9X " → "7K2P9X"; anything else → "".
+export function normCode(v) {
+  const s = String(v == null ? "" : v).toUpperCase().replace(/[\s-]/g, "");
+  return s.length === CODE_LEN && [...s].every((c) => CODE_CHARS.includes(c)) ? s : "";
+}
+
+/* ---- cleaning what clients send ---- */
+
+// Control and invisible characters (zero-width, bidi overrides, …).
+const charRange = ([a, b]) => String.fromCharCode(a) + (b > a ? "-" + String.fromCharCode(b) : "");
+const INVISIBLE = new RegExp("[" + [[0, 31], [127, 159], [173, 173], [1564, 1564], [8203, 8207], [8232, 8238], [8288, 8303], [65279, 65279]].map(charRange).join("") + "]", "g");
+
+export function cleanText(v, max) {
+  if (typeof v !== "string") return "";
+  return v.replace(INVISIBLE, "").replace(/\s+/g, " ").trim().slice(0, max).trim();
+}
+
+// Covers and avatars: only Spotify's (and Facebook's, for old avatars) image hosts.
+const IMAGE_URL = /^https:\/\/(i\.scdn\.co|mosaic\.scdn\.co|image-cdn-[a-z0-9-]+\.spotifycdn\.com|[a-z0-9-]+\.spotifycdn\.com|platform-lookaside-fbsbx\.com|scontent[a-z0-9.-]*\.fbcdn\.net)\/[^\s"'<>\\`]*$/i;
+
+export function cleanImage(v) {
+  return typeof v === "string" && v.length <= 400 && IMAGE_URL.test(v) ? v : "";
+}
+
+const TRACK_URI = /^spotify:track:[A-Za-z0-9]{22}$/;
+const CONTEXT_URI = /^spotify:[A-Za-z0-9:._-]{1,120}$/;
+
+export const isTrackUri = (v) => typeof v === "string" && TRACK_URI.test(v);
+
+export function cleanTrack(t) {
+  if (!t || typeof t !== "object" || !isTrackUri(t.uri)) return null;
+  const d = Number(t.duration);
+  return {
+    uri: t.uri,
+    name: cleanText(t.name, LIMITS.text) || "Unknown song",
+    artists: cleanText(t.artists, LIMITS.text),
+    image: cleanImage(t.image),
+    duration: Number.isFinite(d) && d >= 1000 && d < LIMITS.maxDuration ? Math.round(d) : 0,
+  };
+}
+
+/* ---- the lobby ---- */
+
+export function createRoom(code, now) {
+  return {
+    v: 1,
+    code,
+    created: now,
+    touched: now,
+    seq: 0,
+    nextQid: 1,
+    nextMember: 1,
+    host: "",
+    members: [],        // { id, key, name, avatar, joined, online, offlineAt }
+    banned: [],         // keys of people the host removed
+    settings: { guestsControl: true },
+    now: null,          // the song that's on: track + { qid, by }
+    play: { paused: true, pos: 0, at: now }, // position = pos (+ time since at, unless paused)
+    queue: [],
+    context: null,      // { uri, name, by, tracks: [...] }
+    history: [],
+  };
+}
+
+// Where the song is at `now`, in ms.
+export function position(room, now) {
+  if (!room.now) return 0;
+  const p = room.play.paused ? room.play.pos : room.play.pos + (now - room.play.at);
+  const d = room.now.duration;
+  return Math.max(0, Math.round(d ? Math.min(p, d) : p));
+}
+
+function setPlay(room, now, paused, pos) {
+  room.play = { paused: !!paused, pos: Math.max(0, Math.round(pos)), at: now };
+}
+
+function touch(room, now) { room.touched = now; }
+
+function pushHistory(room, track) {
+  if (!track) return;
+  room.history.push(track);
+  if (room.history.length > LIMITS.history) room.history.splice(0, room.history.length - LIMITS.history);
+}
+
+function startTrack(room, track, now, { history = true } = {}) {
+  if (history) pushHistory(room, room.now);
+  room.now = track;
+  setPlay(room, now, false, 0);
+}
+
+// The next song: the queue first, then the list the last song came from.
+function advance(room, now) {
+  let next = room.queue.shift() || null;
+  if (!next && room.context) {
+    next = room.context.tracks.shift() || null;
+    if (!room.context.tracks.length) room.context = null;
+  }
+  if (next) { startTrack(room, next, now); return true; }
+  pushHistory(room, room.now);
+  room.now = null;
+  setPlay(room, now, true, 0);
+  return false;
+}
+
+function cleanContext(room, ctx, by) {
+  if (!ctx || typeof ctx !== "object") return null;
+  const tracks = (Array.isArray(ctx.tracks) ? ctx.tracks : [])
+    .slice(0, LIMITS.context)
+    .map(cleanTrack)
+    .filter(Boolean)
+    .map((t) => ({ ...t, qid: room.nextQid++, by }));
+  if (!tracks.length) return null;
+  return {
+    uri: typeof ctx.uri === "string" && CONTEXT_URI.test(ctx.uri) ? ctx.uri : "",
+    name: cleanText(ctx.name, LIMITS.text) || "Playlist",
+    by,
+    tracks,
+  };
+}
+
+function pickHost(room) {
+  const byAge = room.members.slice().sort((a, b) => a.joined - b.joined);
+  room.host = ((byAge.find((m) => m.online) || byAge[0]) || {}).id || "";
+}
+
+function removeMember(room, id) {
+  const i = room.members.findIndex((m) => m.id === id);
+  if (i < 0) return false;
+  room.members.splice(i, 1);
+  if (room.host === id) pickHost(room);
+  return true;
+}
+
+const KEY = /^[A-Za-z0-9_-]{16,64}$/;
+
+// A listener says hello: first time (new member) or again after a reconnect.
+export function join(room, hello, now) {
+  const key = hello && hello.key;
+  if (typeof key !== "string" || !KEY.test(key)) return { error: "bad_key" };
+  if (room.banned.includes(key)) return { error: "kicked" };
+  let m = room.members.find((x) => x.key === key);
+  if (!m) {
+    if (room.members.length >= LIMITS.members) return { error: "full" };
+    m = { id: "m" + room.nextMember++, key, joined: now, name: "", avatar: "", online: false, offlineAt: 0 };
+    room.members.push(m);
+  }
+  m.name = cleanText(hello.name, LIMITS.name) || "Listener";
+  m.avatar = cleanImage(hello.avatar);
+  m.online = true;
+  m.offlineAt = 0;
+  if (!room.host || !room.members.some((x) => x.id === room.host)) room.host = m.id;
+  room.seq++;
+  touch(room, now);
+  return { member: m };
+}
+
+// The last connection of a member closed. They keep their spot for a while.
+export function setOffline(room, id, now) {
+  const m = room.members.find((x) => x.id === id);
+  if (!m || !m.online) return false;
+  m.online = false;
+  m.offlineAt = now;
+  room.seq++;
+  return true;
+}
+
+const err = (code) => ({ error: code });
+
+export function apply(room, memberId, msg, now) {
+  const me = room.members.find((m) => m.id === memberId);
+  if (!me) return err("not_member");
+  if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return err("bad_request");
+  const isHost = room.host === me.id;
+  const control = isHost || room.settings.guestsControl;
+  const out = { changed: true, lists: false };
+
+  switch (msg.type) {
+    case "add": {
+      const tracks = (Array.isArray(msg.tracks) ? msg.tracks : []).slice(0, LIMITS.add).map(cleanTrack).filter(Boolean);
+      if (!tracks.length) return err("no_tracks");
+      const space = LIMITS.queue - room.queue.length;
+      if (space <= 0) return err("queue_full");
+      const items = tracks.slice(0, space).map((t) => ({ ...t, qid: room.nextQid++, by: me.id }));
+      if (msg.next === true) room.queue.unshift(...items);
+      else room.queue.push(...items);
+      out.lists = true;
+      out.added = items.length;
+      out.dropped = tracks.length - items.length;
+      if (!room.now) advance(room, now); // nothing on yet: start right away
+      break;
+    }
+    case "remove": {
+      const i = room.queue.findIndex((t) => t.qid === msg.qid);
+      if (i < 0) return err("gone");
+      if (!control && room.queue[i].by !== me.id) return err("not_allowed");
+      room.queue.splice(i, 1);
+      out.lists = true;
+      break;
+    }
+    case "next-up": { // move a queued song to the front
+      if (!control) return err("not_allowed");
+      const i = room.queue.findIndex((t) => t.qid === msg.qid);
+      if (i < 0) return err("gone");
+      room.queue.unshift(...room.queue.splice(i, 1));
+      out.lists = true;
+      break;
+    }
+    case "clear": {
+      if (!isHost) return err("host_only");
+      room.queue = [];
+      room.context = null;
+      out.lists = true;
+      break;
+    }
+    case "play": { // a queued song, or a new one (with the songs after it)
+      if (!control) return err("not_allowed");
+      let track;
+      if (msg.qid != null) {
+        const i = room.queue.findIndex((t) => t.qid === msg.qid);
+        if (i < 0) return err("gone");
+        [track] = room.queue.splice(i, 1);
+      } else {
+        const t = cleanTrack(msg.track);
+        if (!t) return err("bad_track");
+        track = { ...t, qid: room.nextQid++, by: me.id };
+      }
+      if (has(msg, "context")) room.context = cleanContext(room, msg.context, me.id);
+      startTrack(room, track, now);
+      // Someone who was already listening when the lobby started: go on from there.
+      const from = Number(msg.pos);
+      if (Number.isFinite(from) && from > 0) setPlay(room, now, false, track.duration ? Math.min(from, Math.max(0, track.duration - 1000)) : from);
+      out.lists = true;
+      break;
+    }
+    case "pause": {
+      if (!control) return err("not_allowed");
+      if (!room.now || room.play.paused) { out.changed = false; break; }
+      setPlay(room, now, true, position(room, now));
+      break;
+    }
+    case "resume": {
+      if (!control) return err("not_allowed");
+      if (!room.now || !room.play.paused) { out.changed = false; break; }
+      setPlay(room, now, false, room.play.pos);
+      break;
+    }
+    case "seek": {
+      if (!control) return err("not_allowed");
+      if (!room.now) { out.changed = false; break; }
+      const p = Number(msg.pos);
+      if (!Number.isFinite(p)) return err("bad_request");
+      const d = room.now.duration;
+      setPlay(room, now, room.play.paused, Math.max(0, d ? Math.min(p, d) : p));
+      break;
+    }
+    case "next": {
+      if (!control) return err("not_allowed");
+      if (!room.now && !room.queue.length && !room.context) { out.changed = false; break; }
+      advance(room, now);
+      out.lists = true;
+      break;
+    }
+    case "prev": {
+      if (!control) return err("not_allowed");
+      if (!room.history.length || (room.now && position(room, now) > 3000)) {
+        if (!room.now) { out.changed = false; break; }
+        setPlay(room, now, room.play.paused, 0); // like Spotify: back to the start first
+        break;
+      }
+      const prev = room.history.pop();
+      if (room.now) room.queue.unshift(room.now);
+      startTrack(room, prev, now, { history: false });
+      out.lists = true;
+      break;
+    }
+    case "duration": { // a listener tells us the real length of what's on
+      const d = Number(msg.duration);
+      if (!room.now || room.now.qid !== msg.qid || room.now.duration || !(d >= 1000 && d < LIMITS.maxDuration)) { out.changed = false; break; }
+      room.now.duration = Math.round(d);
+      break;
+    }
+    case "setting": {
+      if (!isHost) return err("host_only");
+      if (msg.key !== "guestsControl") return err("bad_request");
+      room.settings.guestsControl = !!msg.value;
+      break;
+    }
+    case "kick": {
+      if (!isHost) return err("host_only");
+      const target = room.members.find((m) => m.id === msg.member);
+      if (!target || target.id === me.id) return err("bad_request");
+      room.banned.push(target.key);
+      if (room.banned.length > LIMITS.banned) room.banned.splice(0, room.banned.length - LIMITS.banned);
+      removeMember(room, target.id);
+      out.kicked = target.id;
+      break;
+    }
+    case "host": {
+      if (!isHost) return err("host_only");
+      const target = room.members.find((m) => m.id === msg.member);
+      if (!target) return err("bad_request");
+      room.host = target.id;
+      break;
+    }
+    case "profile": {
+      const name = cleanText(msg.name, LIMITS.name) || me.name;
+      const avatar = has(msg, "avatar") ? cleanImage(msg.avatar) : me.avatar;
+      if (name === me.name && avatar === me.avatar) { out.changed = false; break; }
+      me.name = name;
+      me.avatar = avatar;
+      break;
+    }
+    case "leave": {
+      removeMember(room, me.id);
+      out.left = me.id;
+      break;
+    }
+    default:
+      return err("unknown");
+  }
+  if (out.changed) {
+    room.seq++;
+    touch(room, now);
+  }
+  return out;
+}
+
+// Timers: a finished song moves on, offline members past their grace time
+// leave, and an empty or forgotten lobby is done.
+export function tick(room, now) {
+  const out = { changed: false, lists: false, dead: false };
+  if (room.now && !room.play.paused && room.now.duration && room.play.pos + (now - room.play.at) >= room.now.duration - 50) {
+    advance(room, now);
+    out.changed = out.lists = true;
+  }
+  for (const m of room.members.slice()) {
+    if (!m.online && now - (m.offlineAt || now) >= LIMITS.graceMs) { removeMember(room, m.id); out.changed = true; }
+  }
+  if (out.changed) {
+    room.seq++;
+    if (room.members.some((m) => m.online)) touch(room, now);
+  }
+  out.dead = !room.members.length || now - room.touched >= LIMITS.idleMs;
+  return out;
+}
+
+// When tick() needs to run next.
+export function nextWake(room, now) {
+  const t = [room.touched + LIMITS.idleMs];
+  if (room.now && !room.play.paused && room.now.duration) t.push(room.play.at + (room.now.duration - room.play.pos) + 150);
+  for (const m of room.members) if (!m.online) t.push((m.offlineAt || now) + LIMITS.graceMs + 50);
+  return Math.max(now + 50, Math.min(...t));
+}
+
+const CONTEXT_PREVIEW = 25;
+
+// What listeners get. Keys and the ban list never leave the server; the
+// queue and the "next from" list only when they changed.
+export function publicState(room, lists) {
+  const s = {
+    code: room.code,
+    seq: room.seq,
+    host: room.host,
+    members: room.members.map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, online: m.online })),
+    settings: { ...room.settings },
+    now: room.now,
+    play: { ...room.play },
+    history: room.history.length,
+    lists: !!lists,
+  };
+  if (lists) {
+    s.queue = room.queue;
+    s.context = room.context
+      ? { uri: room.context.uri, name: room.context.name, by: room.context.by, total: room.context.tracks.length, tracks: room.context.tracks.slice(0, CONTEXT_PREVIEW) }
+      : null;
+  }
+  return s;
+}
+
+function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }

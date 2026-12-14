@@ -15,8 +15,12 @@ coverage.*
 go.work
 go.work.sum
 
-# Node (only used by tools/preview, which has no dependencies)
+# Node: tools/preview has no dependencies; together/ installs wrangler
 node_modules/
+
+# Cloudflare wrangler (together/): local dev state and build output
+.wrangler/
+.dev.vars
 
 # Editors and IDEs
 .vscode/

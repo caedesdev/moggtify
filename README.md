@@ -89,6 +89,7 @@ After Install, Spotify restarts with Moggtify. In the top bar, right next to the
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
 - **Marketplace.** The full Spicetify Marketplace, right inside Moggtify: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
+- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
@@ -177,6 +178,22 @@ No. Moggtify doesn't block or skip ads and doesn't unlock Premium features. It c
 </details>
 
 <details>
+<summary><b>How does Listen together work? Do my friends need Premium?</b></summary>
+
+<br>
+
+No Premium needed, but everyone in the lobby needs Moggtify.
+
+- **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
+- **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby, and **Add to queue** puts it in the lobby's queue. The tab shows what's playing, what's next and who's listening.
+- **The host decides** whether everyone can play, pause and skip, or only the host. Guests can always add to the queue, and their pause button then pauses just for them.
+- **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
+
+Each person plays the music in their own Spotify; no audio is streamed. A small lobby server keeps only what's playing, the queue and who's in the lobby (Spotify display name and profile picture), and deletes all of it when the lobby ends. Details: [together/README.md](together/README.md).
+
+</details>
+
+<details>
 <summary><b>I already use Spicetify. Does Moggtify work with it?</b></summary>
 
 <br>
@@ -208,7 +225,8 @@ flowchart LR
 3. **The Marketplace** comes from its official GitHub release and is registered as a Spicetify custom app, together with the starter set.
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
 5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon next to the Marketplace. The Hub renders into it.
-6. **The update helper** (`Moggtify.exe --background`) starts with Windows, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
+6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second.
+7. **The update helper** (`Moggtify.exe --background`) starts with Windows, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
 
 <details>
 <summary><b>Where things live</b></summary>
@@ -267,6 +285,8 @@ go test ./...
 
 Unit tests run against a throwaway `%APPDATA%` and `%LOCALAPPDATA%` and never start or stop Spotify. With Node.js on `PATH` they also syntax-check the generated `moggtify.js`.
 
+The lobby server for Listen together has its own tests (`cd together`, then `npm test`); running and deploying it is covered in [together/README.md](together/README.md).
+
 **Sandbox integration test.** Runs the real Spicetify engine (config, backup and apply, re-apply, restore) against a *copy* of Spotify. Use a separate terminal, because the unit tests read these variables too:
 
 ```powershell
@@ -311,10 +331,11 @@ paths.go            version, folders, config.json, file helpers
 winapi.go           Win32 helpers: DPI, dark title bar, message box, shell open
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
-runtime/            runs inside Spotify: moggtify.js (Hub + update notice), themes.json (designs),
-                    extensions.json + extensions/*.js (extras), app/ (the Moggtify page)
+runtime/            runs inside Spotify: moggtify.js (Hub + update notice), together.js (Listen together),
+                    themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page)
+together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check),
-                    preview/ (mock bridge, preview build, headless screenshots)
+                    preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres
 docs/screenshots/   images used in this README
 docs/brand/         logo, glyph, lockup and the social preview image

@@ -2323,6 +2323,16 @@
     { id: "updates", label: "Updates", icon: ICONS.update, sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
   ];
   const tabId = (id) => { id = TAB_ALIAS[id] || id; return TABS.some((t) => t.id === id) ? id : null; };
+  // For parts of the runtime in their own file (Listen together). Tabs added
+  // before the hub opens show up in it; "before" names the tab to sit in front of.
+  function addTab(def) {
+    if (!def || !def.id || typeof def.render !== "function" || TABS.some((t) => t.id === def.id)) return () => {};
+    const t = { id: String(def.id), label: String(def.label || def.id), icon: def.icon || ICONS.sparkle, sub: String(def.sub || ""), render: def.render };
+    const at = TABS.findIndex((x) => x.id === (def.before || "config"));
+    TABS.splice(at < 0 ? TABS.length : at, 0, t);
+    for (const a of def.aliases || []) if (!TABS.some((x) => x.id === a)) TAB_ALIAS[a] = t.id;
+    return () => { const i = TABS.indexOf(t); if (i >= 0) TABS.splice(i, 1); };
+  }
   const storedTab = () => { try { return tabId(localStorage.getItem(TAB_KEY)); } catch (_) { return null; } };
 
   // One view, two hosts: the page (custom app) or the dialog fallback.
@@ -2939,6 +2949,7 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
       isOpen: () => hub.isOpen(),
       tab: () => hub.tab,
       addSection: (def) => hub.addSection(def),
+      addTab: (def) => addTab(def),
       refresh: () => hub.refresh(),
     },
     panel: {
@@ -2964,7 +2975,9 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
       code: (name) => Config.encode(Config.build(name)),
       parse: (text) => Config.parse(text),
     },
-    player: { last: () => lastData, check: checkPlayer },
+    player: { last: () => lastData, check: checkPlayer, api: () => playerAPI() },
+    copy: (text) => copyText(String(text)),
+    cfg: CFG,
     sleep,
     booted: false,
     get React() { return (spice() && spice().React) || webpack.cached("React", (e) => typeof e.createElement === "function" && typeof e.useState === "function"); },

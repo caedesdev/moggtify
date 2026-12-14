@@ -1,0 +1,18 @@
+# Moggtify Together – the lobby server for "Listen together".
+# Deploy: npm install, then npx wrangler login and npx wrangler deploy.
+name = "moggtify-together"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+# Free plan: SQLite-backed Durable Objects.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]
+
+[observability]
+enabled = false

@@ -16,6 +16,7 @@
       const { M } = ctx;
       let lastSkipped = "";
       ctx.on("songchange", (d) => {
+        if (M.together && M.together.active()) return; // in a lobby, the lobby picks the songs
         const title = (d && d.title) || "";
         if (!title) return;
         const active = RULES.filter((r) => ctx.settings.get(r.id, r.on));

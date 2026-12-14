@@ -48,6 +48,10 @@ jobs:
       - name: Check designs
         run: node tools/check-designs.mjs
 
+      - name: Test the lobby server
+        working-directory: together
+        run: node --test
+
       # build.ps1 installs go-winres@latest when it is missing; pinning it here
       # keeps CI builds reproducible.
       - name: Install go-winres

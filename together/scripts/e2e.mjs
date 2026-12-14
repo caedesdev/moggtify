@@ -1,0 +1,152 @@
+// End-to-end check against a running lobby server.
+//   npx wrangler dev --port 8787        (in another terminal)
+//   node scripts/e2e.mjs ws://127.0.0.1:8787
+// Several fake listeners create, join, queue, pause, get kicked and leave.
+import assert from "node:assert/strict";
+
+const BASE = (process.argv[2] || "ws://127.0.0.1:8787").replace(/\/+$/, "");
+const id22 = (n) => String(n).padStart(22, "x");
+const track = (n, duration = 200_000) => ({ uri: "spotify:track:" + id22(n), name: "Song " + n, artists: "Artist " + n, image: "https://i.scdn.co/image/" + n, duration });
+const key = (c) => c.repeat(20);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function client(path, name, k) {
+  const ws = new WebSocket(BASE + path);
+  const inbox = [];
+  const waiters = [];
+  let closed = null;
+  ws.addEventListener("message", (e) => {
+    const msg = JSON.parse(e.data);
+    const w = waiters.findIndex((x) => x.match(msg));
+    if (w >= 0) waiters.splice(w, 1)[0].resolve(msg);
+    else inbox.push(msg);
+  });
+  ws.addEventListener("close", (e) => { closed = { code: e.code, reason: e.reason }; for (const w of waiters.splice(0)) w.resolve({ type: "_closed", ...closed }); });
+  const c = {
+    name,
+    ws,
+    get closed() { return closed; },
+    opened: new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); }),
+    send(msg) { ws.send(JSON.stringify(msg)); },
+    hello() { c.send({ type: "hello", key: k, name }); },
+    // Next message matching fn (by type when fn is a string).
+    next(fn, ms = 4000) {
+      const match = typeof fn === "string" ? (m) => m.type === fn : fn;
+      const i = inbox.findIndex(match);
+      if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
+      if (closed) return Promise.resolve({ type: "_closed", ...closed });
+      return new Promise((resolve, reject) => {
+        const w = { match, resolve };
+        waiters.push(w);
+        setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); reject(new Error(name + ": timed out waiting")); } }, ms);
+      });
+    },
+    // The latest state after draining what's there.
+    async state(pred = () => true, ms = 4000) {
+      const m = await c.next((x) => (x.type === "state" || x.type === "welcome") && pred(x.state), ms);
+      return m.state;
+    },
+    close() { try { ws.close(1000, "bye"); } catch (_) {} },
+  };
+  return c;
+}
+
+let step = 0;
+const ok = (what) => console.log(String(++step).padStart(2, " ") + ". ok  " + what);
+
+const health = await fetch(BASE.replace(/^ws/, "http") + "/v1/health").then((r) => r.json());
+assert.equal(health.ok, true);
+ok("health");
+
+const A = client("/v1/create", "Alice", key("a"));
+await A.opened; A.hello();
+const wa = await A.next("welcome");
+const code = wa.state.code;
+assert.match(code, /^[A-Z2-9]{6}$/);
+assert.equal(wa.state.host, wa.you);
+ok("create → code " + code);
+
+const B = client("/v1/join/" + code.slice(0, 3).toLowerCase() + "-" + code.slice(3), "Bob", key("b"));
+await B.opened; B.hello();
+const wb = await B.next("welcome");
+assert.equal(wb.state.members.length, 2);
+await A.state((s) => s.members.length === 2);
+ok("join with a typed code (lower case, dash)");
+
+const X = client("/v1/join/ZZZZZZ", "Nobody", key("x"));
+const nf = await X.next("error");
+assert.equal(nf.code, "not_found");
+assert.equal((await X.next("_closed")).code, 4404);
+ok("unknown code → not_found");
+
+const pong = await (A.send({ type: "ping", t: 42 }), A.next("pong"));
+assert.equal(pong.t, 42);
+assert.ok(Math.abs(pong.s - Date.now()) < 5000);
+ok("clock ping");
+
+A.send({ type: "add", tracks: [track(1), track(2), track(3)] });
+assert.equal((await A.next("added")).count, 3);
+const s1 = await B.state((s) => s.lists && s.now);
+assert.equal(s1.now.uri, track(1).uri);
+assert.equal(s1.queue.length, 2);
+assert.equal(s1.play.paused, false);
+ok("add → first song starts for everyone");
+
+B.send({ type: "pause" });
+const sp = await A.state((s) => s.play.paused);
+assert.ok(sp.play.pos >= 0 && sp.play.pos < 5000);
+ok("guest pauses for everyone");
+
+A.send({ type: "setting", key: "guestsControl", value: false });
+await B.state((s) => s.settings.guestsControl === false);
+B.send({ type: "resume" });
+const deny = await B.next("error");
+assert.equal(deny.code, "not_allowed");
+ok("host turns guest control off → guest can't resume");
+
+const C = client("/v1/join/" + code, "Cleo", key("c"));
+await C.opened; C.hello();
+const wc = await C.next("welcome");
+A.send({ type: "kick", member: wc.you });
+assert.equal((await C.next("kicked")).type, "kicked");
+assert.equal((await C.next("_closed")).code, 4403);
+const C2 = client("/v1/join/" + code, "Cleo", key("c"));
+await C2.opened; C2.hello();
+assert.equal((await C2.next("error")).code, "kicked");
+ok("kick → removed and can't come back");
+
+B.close();
+await A.state((s) => s.members.some((m) => m.name === "Bob" && !m.online));
+const B2 = client("/v1/join/" + code, "Bob", key("b"));
+await B2.opened; B2.hello();
+const wb2 = await B2.next("welcome");
+assert.equal(wb2.you, wb.you);
+await A.state((s) => s.members.some((m) => m.id === wb.you && m.online));
+ok("drop out and come back → same spot");
+
+let slow = 0;
+for (let i = 0; i < 70; i++) B2.send({ type: "profile", name: "Bob " + (i % 2) });
+for (;;) { try { const e = await B2.next((m) => m.type === "error" && m.code === "slow_down", 1500); if (e) slow++; } catch (_) { break; } }
+assert.ok(slow > 0, "rate limit never kicked in");
+ok("flooding is slowed down (" + slow + " refused)");
+
+A.send({ type: "setting", key: "guestsControl", value: true });
+A.send({ type: "play", track: track(9, 2500) });
+await B2.state((s) => s.now && s.now.uri === track(9).uri);
+const moved = await B2.state((s) => s.now && s.now.uri === track(2).uri, 8000);
+assert.equal(moved.play.paused, false);
+ok("a finished song moves on by itself (server timer)");
+
+A.send({ type: "leave" });
+await B2.state((s) => s.members.length === 1 && s.host === wb.you);
+ok("host leaves → the other listener hosts");
+
+B2.send({ type: "leave" });
+await sleep(400);
+const gone = client("/v1/join/" + code, "Late", key("l"));
+assert.equal((await gone.next("error")).code, "not_found");
+ok("everyone left → the lobby is gone");
+
+for (const c of [A, B, C, C2, B2, X, gone]) c.close();
+console.log("\nall good");
+process.exit(0);

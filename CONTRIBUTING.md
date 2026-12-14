@@ -81,6 +81,7 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 `runtime/` is everything that runs inside Spotify:
 
 - `moggtify.js`: the Hub, the update notice and the update/Marketplace tabs
+- `together.js`: Listen together (the Together tab); its lobby server lives in [`together/`](together/README.md)
 - `app/`: the custom app that gives Moggtify its own page and top-bar icon next to the Marketplace
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
@@ -104,6 +105,8 @@ go test ./...
 ```
 
 Unit tests point `%APPDATA%` and `%LOCALAPPDATA%` at a temp folder and never start or stop Spotify. If Node.js is on `PATH`, the generated bundle is also checked with `node --check`.
+
+The lobby server has its own tests: `npm test` in `together/` for the lobby rules, and an end-to-end run against `npm run dev`. To try Listen together with two people in the Spotify preview, see [together/README.md](together/README.md#run-it-locally).
 
 ### Sandbox integration tests
 

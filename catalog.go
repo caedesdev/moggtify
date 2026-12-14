@@ -139,6 +139,11 @@ type clientConfig struct {
 	Page       string          `json:"page"`     // route of the Moggtify page app
 	Bridge     *bridgeConfig   `json:"bridge,omitempty"`
 	Catalog    catalogRefs     `json:"catalog"` // everything a profile may switch on or off
+	Together   togetherConfig  `json:"together"`
+}
+
+type togetherConfig struct {
+	Server string `json:"server"` // wss:// address of the lobby server
 }
 
 type catalogRef struct {
@@ -185,6 +190,7 @@ func buildExtras(cfg Config) []byte {
 		Download:   RepoURL + "/releases/latest/download/" + releaseAsset,
 		Page:       "/" + pageApp,
 		Catalog:    catalogRefs{Extensions: refsOf(bundledExtensions), Apps: refsOf(bundledApps)},
+		Together:   togetherConfig{Server: TogetherServer},
 	}
 	if cfg.BridgeToken != "" {
 		cc.Bridge = &bridgeConfig{Token: cfg.BridgeToken, Ports: bridgePorts}
@@ -198,6 +204,10 @@ func buildExtras(cfg Config) []byte {
 	fmt.Fprintf(&buf, "window.__MOGG_CONFIG=%s;\nwindow.__MOGG_THEMES=%s;\nwindow.__MOGG_EXTENSIONS=%s;\n", c, bytes.TrimSpace(designs), meta)
 	rt, _ := assets.ReadFile("runtime/moggtify.js")
 	buf.Write(bytes.ReplaceAll(rt, []byte("__MOGG_VERSION__"), []byte(AppVersion)))
+	// Listen together: its own file, but part of the runtime (adds a hub tab).
+	if code, err := assets.ReadFile("runtime/together.js"); err == nil {
+		fmt.Fprintf(&buf, "\n;(function(){try{\n%s\n}catch(e){console.error(\"[moggtify] together failed\",e)}})();\n", code)
+	}
 	for _, x := range extrasCatalog() {
 		code, err := assets.ReadFile("runtime/extensions/" + x.ID + ".js")
 		if err != nil {
