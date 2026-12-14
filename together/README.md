@@ -57,14 +57,14 @@ localStorage.setItem("moggtify:together-server", "wss://…")
 
 ```powershell
 npm test                                   # the lobby rules in src/room.js; no server needed
-node scripts/e2e.mjs ws://127.0.0.1:8787   # 14 checks against a running server
+node scripts/e2e.mjs ws://127.0.0.1:8787   # 15 checks against a running server
 ```
 
 ## How it works
 
 | File | What it does |
 |---|---|
-| `src/room.js` | The lobby rules as plain functions with no Cloudflare code: members, host, queue, the "Then from" list, playback state, timers. |
+| `src/room.js` | The lobby rules as plain functions with no Cloudflare code: members, host, queue (with playlists added as one entry), the "Then from" list, playback state, timers. |
 | `src/worker.js` | The routes (`/v1/create`, `/v1/join/<code>`, `/v1/health`), the Durable Object, WebSockets with hibernation, the rate limit. |
 | `test/room.test.js` | Unit tests for `room.js`. |
 | `scripts/e2e.mjs` | End-to-end test over real WebSockets. |
@@ -72,6 +72,7 @@ node scripts/e2e.mjs ws://127.0.0.1:8787   # 14 checks against a running server
 - **Codes** are 6 letters and digits. Characters that look alike (0/O, 1/I/L) are left out. Each lobby's Durable Object is named after its code.
 - **Time.** The server stores `play = { paused, pos, at }`: at server time `at`, the song was at `pos` milliseconds. Clients estimate the server's clock with pings and work out where the song is now.
 - **Song ends** run on a Durable Object alarm, so the lobby moves on even while every client is playing an ad.
+- **Playlists as one entry.** An `add` can name where its songs come from (`from: { uri, name, image }`). The songs then share a group id `g`, and the state lists the group under `groups`, so the queue shows one entry for the whole playlist. `play` and `remove` take `g` to act on the whole group. A group goes away once none of its songs is queued or playing.
 - **Limits.**
   - 20 people per lobby.
   - 150 songs in the queue and 100 in the "Then from" list.
@@ -88,7 +89,7 @@ The server stores this for each lobby, and only while the lobby exists:
 - its code
 - each listener's Spotify display name and profile picture URL
 - a random key per Moggtify install, so a reconnect gets the same spot back, plus the keys of people the host removed
-- the queue and the "Then from" list: song names, artists, cover URLs and lengths
+- the queue and the "Then from" list: song names, artists, cover URLs and lengths, and the name, link and cover of playlists or albums added as a whole
 - the playback position
 
 The server writes no logs (`observability` is off in `wrangler.toml`). Everything is deleted together with the lobby.

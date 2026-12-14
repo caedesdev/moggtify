@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.5.1
+
+- Listen together: right-click a song, album or playlist and choose **Add to lobby**.
+- A playlist or album now shows up in the lobby's queue as one entry with its cover. Click it to see its songs, or play or remove it as a whole.
+- Spotify's own "Add to queue" and dragging songs into the queue go to the lobby too, even while an ad is playing.
+
 ## 1.5.0
 
 - New: Listen together. Start a lobby in the new Together tab, share the code, and everyone hears the same song at the same second. Spotify Free works too.

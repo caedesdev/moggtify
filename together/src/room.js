@@ -92,7 +92,30 @@ export function createRoom(code, now) {
     queue: [],
     context: null,      // { uri, name, by, tracks: [...] }
     history: [],
+    groups: {},         // a playlist or album added in one go: id -> { id, name, image, uri, by }; its songs carry g: id
   };
+}
+
+// Lobbies saved before groups existed don't have the field yet.
+const groupsOf = (room) => room.groups || (room.groups = {});
+
+function cleanGroup(from) {
+  if (!from || typeof from !== "object") return null;
+  const name = cleanText(from.name, LIMITS.text);
+  if (!name) return null;
+  return {
+    name,
+    image: cleanImage(from.image),
+    uri: typeof from.uri === "string" && CONTEXT_URI.test(from.uri) ? from.uri : "",
+  };
+}
+
+// A group is gone once none of its songs is queued or playing.
+function pruneGroups(room) {
+  if (!room.groups) return;
+  const live = new Set(room.queue.map((t) => t.g));
+  if (room.now) live.add(room.now.g);
+  for (const k of Object.keys(room.groups)) if (!live.has(Number(k))) delete room.groups[k];
 }
 
 // Where the song is at `now`, in ms.
@@ -214,6 +237,13 @@ export function apply(room, memberId, msg, now) {
       const space = LIMITS.queue - room.queue.length;
       if (space <= 0) return err("queue_full");
       const items = tracks.slice(0, space).map((t) => ({ ...t, qid: room.nextQid++, by: me.id }));
+      // A whole playlist or album shows up as one entry that opens up.
+      const from = items.length > 1 ? cleanGroup(msg.from) : null;
+      if (from) {
+        const g = room.nextQid++;
+        groupsOf(room)[g] = { id: g, ...from, by: me.id };
+        for (const t of items) t.g = g;
+      }
       if (msg.next === true) room.queue.unshift(...items);
       else room.queue.push(...items);
       out.lists = true;
@@ -223,6 +253,15 @@ export function apply(room, memberId, msg, now) {
       break;
     }
     case "remove": {
+      if (msg.g != null) { // a whole playlist or album
+        const g = Number(msg.g);
+        const grp = groupsOf(room)[g];
+        if (!room.queue.some((t) => t.g === g)) return err("gone");
+        if (!control && !(grp && grp.by === me.id)) return err("not_allowed");
+        room.queue = room.queue.filter((t) => t.g !== g);
+        out.lists = true;
+        break;
+      }
       const i = room.queue.findIndex((t) => t.qid === msg.qid);
       if (i < 0) return err("gone");
       if (!control && room.queue[i].by !== me.id) return err("not_allowed");
@@ -248,7 +287,14 @@ export function apply(room, memberId, msg, now) {
     case "play": { // a queued song, or a new one (with the songs after it)
       if (!control) return err("not_allowed");
       let track;
-      if (msg.qid != null) {
+      if (msg.g != null) { // a playlist or album from the queue: its first song now, the rest right after
+        const g = Number(msg.g);
+        const songs = room.queue.filter((t) => t.g === g);
+        if (!songs.length) return err("gone");
+        room.queue = room.queue.filter((t) => t.g !== g);
+        track = songs.shift();
+        room.queue.unshift(...songs);
+      } else if (msg.qid != null) {
         const i = room.queue.findIndex((t) => t.qid === msg.qid);
         if (i < 0) return err("gone");
         [track] = room.queue.splice(i, 1);
@@ -351,6 +397,7 @@ export function apply(room, memberId, msg, now) {
     default:
       return err("unknown");
   }
+  if (out.lists) pruneGroups(room);
   if (out.changed) {
     room.seq++;
     touch(room, now);
@@ -364,6 +411,7 @@ export function tick(room, now) {
   const out = { changed: false, lists: false, dead: false };
   if (room.now && !room.play.paused && room.now.duration && room.play.pos + (now - room.play.at) >= room.now.duration - 50) {
     advance(room, now);
+    pruneGroups(room);
     out.changed = out.lists = true;
   }
   for (const m of room.members.slice()) {
@@ -403,6 +451,7 @@ export function publicState(room, lists) {
   };
   if (lists) {
     s.queue = room.queue;
+    s.groups = room.groups || {};
     s.context = room.context
       ? { uri: room.context.uri, name: room.context.name, by: room.context.by, total: room.context.tracks.length, tracks: room.context.tracks.slice(0, CONTEXT_PREVIEW) }
       : null;

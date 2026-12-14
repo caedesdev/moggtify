@@ -92,6 +92,17 @@ assert.equal(s1.queue.length, 2);
 assert.equal(s1.play.paused, false);
 ok("add → first song starts for everyone");
 
+B.send({ type: "add", tracks: [track(4), track(5), track(6)], from: { uri: "spotify:playlist:" + "p".repeat(22), name: "Road Trip" } });
+assert.equal((await B.next("added")).count, 3);
+const sg = await A.state((s) => s.lists && s.queue.length === 5);
+const gid = sg.queue[2].g;
+assert.equal(sg.groups[gid].name, "Road Trip");
+assert.deepEqual(sg.queue.map((t) => t.g), [undefined, undefined, gid, gid, gid]);
+B.send({ type: "remove", g: gid });
+const sr = await A.state((s) => s.lists && s.queue.length === 2);
+assert.deepEqual(sr.groups, {});
+ok("a playlist goes in as one entry, and out again as one");
+
 B.send({ type: "pause" });
 const sp = await A.state((s) => s.play.paused);
 assert.ok(sp.play.pos >= 0 && sp.play.pos < 5000);

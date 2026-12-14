@@ -179,40 +179,44 @@
     }
     return out;
   }
-  // The songs of a playlist, album, artist (top songs) or Liked Songs.
+  // The songs of a playlist, album, artist (top songs) or Liked Songs, with
+  // the list's name and cover.
   async function listOf(uri, opts = {}) {
     const P = (spice() || {}).Platform || {};
     const offset = opts.offset || 0, limit = opts.limit || MAX_ADD;
     switch (typeOf(uri)) {
       case "playlist": {
         const r = await P.PlaylistAPI.getContents(uri, { offset, limit });
-        let name = "";
-        try { const m = await P.PlaylistAPI.getMetadata(uri); name = m && m.name; } catch (_) {}
-        return { name: name || "Playlist", tracks: rows(r && r.items) };
+        let name = "", image = "";
+        try { const m = await P.PlaylistAPI.getMetadata(uri); name = m && m.name; image = pickImage(m && m.images); } catch (_) {}
+        return { name: name || "Playlist", image, tracks: rows(r && r.items) };
       }
       case "album": {
         try {
           const a = ((await gql("getAlbum", { uri, locale: "", offset: 0, limit: 50 })) || {}).albumUnion || {};
           const list = a.tracksV2 || a.tracks || {};
-          return { name: a.name || "Album", tracks: rows(list.items, pickImage(a.coverArt && a.coverArt.sources)) };
+          const image = pickImage(a.coverArt && a.coverArt.sources);
+          return { name: a.name || "Album", image, tracks: rows(list.items, image) };
         } catch (_) {
           const a = (await web("https://api.spotify.com/v1/albums/" + uri.split(":")[2])) || {};
-          return { name: a.name || "Album", tracks: rows(a.tracks && a.tracks.items, pickImage(a.images)) };
+          const image = pickImage(a.images);
+          return { name: a.name || "Album", image, tracks: rows(a.tracks && a.tracks.items, image) };
         }
       }
       case "liked": {
         const r = await P.LibraryAPI.getTracks({ offset, limit });
-        return { name: "Liked Songs", tracks: rows(r && r.items) };
+        return { name: "Liked Songs", image: "", tracks: rows(r && r.items) };
       }
       case "artist": {
         const a = ((await gql("queryArtistOverview", { uri, locale: "", includePrerelease: false })) || {}).artistUnion || {};
         const top = (a.discography && a.discography.topTracks && a.discography.topTracks.items) || [];
-        return { name: ((a.profile && a.profile.name) || "Artist") + " · Top songs", tracks: rows(top) };
+        const image = pickImage(a.visuals && a.visuals.avatarImage && a.visuals.avatarImage.sources);
+        return { name: ((a.profile && a.profile.name) || "Artist") + " · Top songs", image, tracks: rows(top) };
       }
       case "track":
-        return { name: "", tracks: (await lookup([uri])).filter((t) => t.name) };
+        return { name: "", image: "", tracks: (await lookup([uri])).filter((t) => t.name) };
       default:
-        return { name: "", tracks: [] };
+        return { name: "", image: "", tracks: [] };
     }
   }
 
@@ -237,7 +241,9 @@
   let ws = null, retryTimer = 0, retries = 0, welcomed = false, creating = false, rejoining = false;
   let pingTimer = 0, loopTimer = 0, endTimer = 0, kickTimer = 0, connectTimer = 0, lastPing = 0, lastPong = 0;
   let offset = 0, samples = [], clockReady = false;
-  let hold = false, pending = null, lastSeek = 0, adopt = null, lastQid = null, addNote = "", settle = null, armed = null;
+  let hold = false, pending = null, lastSeek = 0, adopt = null, lastQid = null, settle = null, armed = null, lastMenu = null;
+  const adds = []; // what to say when the lobby confirms an add, oldest first
+  const openGroups = new Set(); // playlists in the queue you opened up
   const failed = new Set(), told = new Set();
 
   const isHost = () => !!T.room && T.room.host === T.you;
@@ -332,8 +338,9 @@
       case "pong": onPong(m); break;
       case "added": {
         const n = m.count || 0, d = m.dropped || 0;
-        toast((addNote || (n === 1 ? "Added to the lobby's queue" : "Added " + n + " songs to the lobby's queue")) + (d ? " · " + d + " didn't fit" : ""));
-        addNote = "";
+        const a = adds.shift() || {};
+        const said = a.note || (a.name ? "Added “" + a.name + "” (" + n + (n === 1 ? " song)" : " songs)") : n === 1 ? "Added to the lobby's queue" : "Added " + n + " songs to the lobby's queue");
+        toast(said + (d ? " · " + d + " didn't fit" : ""));
         break;
       }
       case "error": onError(m); break;
@@ -371,8 +378,10 @@
   function setRoom(s, welcome) {
     if (!s || typeof s !== "object" || !Array.isArray(s.members)) return;
     const prev = T.room;
-    if (!s.lists) { s.queue = prev ? prev.queue : []; s.context = prev ? prev.context : null; }
+    if (!s.lists) { s.queue = prev ? prev.queue : []; s.context = prev ? prev.context : null; s.groups = prev ? prev.groups : {}; }
     s.queue = Array.isArray(s.queue) ? s.queue : [];
+    s.groups = s.groups && typeof s.groups === "object" ? s.groups : {};
+    for (const g of Array.from(openGroups)) if (!s.groups[g]) openGroups.delete(g);
     T.room = s;
     if (prev && !welcome) announce(prev, s);
     const saved = readJSON(LOBBY_KEY);
@@ -403,7 +412,7 @@
   function onError(m) {
     const c = String(m.code || "");
     if (["not_found", "kicked", "full", "bad_key"].includes(c)) { end(c); return; } // joining was refused
-    if (m.for === "add") addNote = "";
+    if (m.for === "add") adds.shift();
     toast(ERRORS[c] || "");
   }
 
@@ -445,7 +454,7 @@
     disengage();
     Object.assign(T, { status: "idle", room: null, you: "", code: "", sync: "", note: NOTES[reason] || "" });
     clearTimeout(armed && armed.timer); armed = null;
-    welcomed = false; creating = false; rejoining = false; hold = false; pending = null; adopt = null; lastQid = null; addNote = ""; settle = null;
+    welcomed = false; creating = false; rejoining = false; hold = false; pending = null; adopt = null; lastQid = null; settle = null; lastMenu = null; adds.length = 0; openGroups.clear();
     failed.clear(); told.clear();
     if (reason !== "expired_offline") writeJSON(LOBBY_KEY, null);
     if (wasIn && (reason === "kicked" || reason === "closed")) toast(T.note, 4000);
@@ -501,8 +510,9 @@
   }
 
   // While you're in a lobby, Spotify's own play, pause, skip, seek and "Add to
-  // queue" go to the lobby. The originals stay at hand for what we do ourselves.
-  const PATCH = ["play", "pause", "resume", "skipToNext", "skipToPrevious", "skipTo", "seekTo", "seekBy", "addToQueue"];
+  // queue" (also dragging songs into the queue) go to the lobby. The originals
+  // stay at hand for what we do ourselves.
+  const PATCH = ["play", "pause", "resume", "skipToNext", "skipToPrevious", "skipTo", "seekTo", "seekBy", "addToQueue", "insertIntoQueue"];
   let patched = null;
   function engage() {
     const a = api();
@@ -539,8 +549,11 @@
 
   const steering = () => T.status === "live" && !!T.room;
   function route(n, args) {
+    if (!steering()) return call(n, ...args);
+    // Adding goes to the lobby even while an ad plays here.
+    if (n === "addToQueue" || n === "insertIntoQueue") { addFromSpotify(args[0]).catch((e) => warn(n, e)); return done(); }
     const L = local();
-    if (!steering() || (L && L.ad)) return call(n, ...args);
+    if (L && L.ad) return call(n, ...args);
     try {
       switch (n) {
         case "play": return onPlay(args[0] || {}, args[1], args[2] || {});
@@ -551,7 +564,6 @@
         case "skipTo": return onSkipTo(args[0]);
         case "seekTo": return onSeek(Number(args[0]));
         case "seekBy": return onSeek((L ? L.pos : 0) + Number(args[0]));
-        case "addToQueue": return addUris(uriList(args[0]));
       }
     } catch (e) { warn(n, e); }
     return call(n, ...args);
@@ -656,8 +668,7 @@
       return call("play", context, origins, options);
     }
     if (!canControl()) {
-      addNote = "Only the host picks what plays, so it's in the queue";
-      if (!command({ type: "add", tracks: [r.track] })) addNote = "";
+      sendAdd([r.track], null, "Only the host picks what plays, so it's in the queue");
       return;
     }
     const msg = { type: "play", track: r.track };
@@ -665,23 +676,85 @@
     command(msg);
   }
 
+  // One add for the lobby. `from` names the playlist or album the songs came
+  // from: the lobby shows them as one entry that opens up, not as a long list.
+  function sendAdd(tracks, from, note) {
+    if (!tracks.length) { toast("Couldn't add that: no songs found"); return false; }
+    const msg = { type: "add", tracks: tracks.slice(0, MAX_ADD) };
+    if (from && from.name && msg.tracks.length > 1) msg.from = { uri: from.uri || "", name: from.name, image: from.image || "" };
+    if (!command(msg)) return false;
+    adds.push({ note: note || "", name: msg.from ? msg.from.name : "" });
+    return true;
+  }
+
+  // Songs, and whole playlists, albums or artists ("Add to lobby").
   async function addUris(uris) {
     if (!uris.length) return;
-    const many = uris.length > 10 || uris.some((u) => typeOf(u) && typeOf(u) !== "track");
-    if (many) toast("Adding to the lobby …", 1500);
-    const out = [], lone = [];
+    const lists = uris.filter((u) => typeOf(u) && typeOf(u) !== "track");
+    const songs = uris.filter((u) => TRACK.test(u));
+    if (lists.length || songs.length > 10) toast("Adding to the lobby …", 1500);
     try {
-      for (const u of uris) {
-        if (out.length >= MAX_ADD) break;
-        const type = typeOf(u);
-        if (type === "track") { out.push(u); lone.push(u); }
-        else if (type) { try { out.push(...(await listOf(u, { limit: MAX_ADD })).tracks); } catch (e) { warn("list", u, e); } }
+      for (const u of lists.slice(0, 5)) {
+        try {
+          const list = await listOf(u, { limit: MAX_ADD });
+          sendAdd(list.tracks.map(strip), { uri: u, name: list.name, image: list.image });
+        } catch (e) { warn("list", u, e); toast("Couldn't add that"); }
       }
-      const meta = new Map((await lookup(lone)).map((t) => [t.uri, t]));
-      const tracks = out.slice(0, MAX_ADD).map((x) => (typeof x === "string" ? meta.get(x) : x)).filter(Boolean).map(strip);
-      if (!tracks.length) { toast("Couldn't add that: no songs found"); return; }
-      if (!command({ type: "add", tracks })) addNote = "";
+      if (songs.length) {
+        const tracks = (await lookup(songs.slice(0, MAX_ADD))).map(strip);
+        sendAdd(tracks, loose(tracks));
+      }
     } catch (e) { warn("add", e); toast("Couldn't add that"); }
+  }
+
+  // Many songs at once with nothing to say where they're from (a selection):
+  // still one entry, named after its first song.
+  function loose(tracks) {
+    if (tracks.length < 5) return null;
+    const first = tracks.find((t) => t.name) || {};
+    return { name: (first.name || "Songs") + " + " + (tracks.length - 1) + " more", image: first.image || "" };
+  }
+
+  // Spotify's own "Add to queue". For a playlist or album, Spotify reads it
+  // and hands over its songs one by one; the right-click menu that was just
+  // open says which list they are from.
+  async function addFromSpotify(items) {
+    const uris = uriList(items).filter((u) => TRACK.test(u));
+    if (!uris.length) { toast("That can't be played in a lobby"); return; }
+    const menu = lastMenu && Date.now() - lastMenu.at < 120000 ? lastMenu : null;
+    const src = menu && menu.uris.length === 1 && typeOf(menu.uris[0]) && typeOf(menu.uris[0]) !== "track" ? menu.uris[0] : "";
+    if (src && uris.length > 1) {
+      if (uris.length > 10) toast("Adding to the lobby …", 1500);
+      try {
+        const list = await listOf(src, { limit: MAX_ADD });
+        const known = new Map(list.tracks.map((t) => [t.uri, t]));
+        if (uris.filter((u) => known.has(u)).length >= uris.length * 0.8) {
+          lastMenu = null;
+          const missing = new Map((await lookup(uris.filter((u) => !known.has(u)))).map((t) => [t.uri, t]));
+          const tracks = uris.map((u) => known.get(u) || missing.get(u)).filter(Boolean).map(strip);
+          sendAdd(tracks, { uri: src, name: list.name, image: list.image });
+          return;
+        }
+      } catch (e) { warn("list", src, e); }
+    }
+    return addUris(uris);
+  }
+
+  // "Add to lobby" in Spotify's right-click menu, while you're in a lobby.
+  const MENU_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5V12a8 8 0 0 1 16 0v3.5"/><rect x="3" y="14" width="4.5" height="6.5" rx="1.7"/><rect x="16.5" y="14" width="4.5" height="6.5" rx="1.7"/></svg>';
+  let menuReady = false;
+  function addMenu() {
+    const S = spice();
+    if (menuReady || !S || !S.ContextMenu || typeof S.ContextMenu.Item !== "function") return menuReady;
+    try {
+      new S.ContextMenu.Item("Add to lobby", (uris) => { lastMenu = null; addUris(Array.isArray(uris) ? uris : []); }, (uris) => {
+        const list = Array.isArray(uris) ? uris : [];
+        lastMenu = { uris: list.slice(0, 5), at: Date.now() };
+        return steering() && list.some((u) => typeOf(u));
+      }, MENU_ICON).register();
+      menuReady = true;
+    } catch (e) { warn("menu", e); }
+    return menuReady;
   }
 
   // Take what's playing here as the lobby's song (lobby started while you
@@ -815,6 +888,8 @@
     crown: SVG('<path d="M4 8.5l4.2 3.8L12 6l3.8 6.3L20 8.5l-1.6 9.5H5.6z"/>'),
     leave: SVG('<path d="M14.5 4.5h3.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-3.5"/><path d="M10 8l-4 4 4 4M6 12h9.5"/>'),
     note: SVG('<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>'),
+    list: SVG('<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5"/><path d="M17.5 19V9.5l3-1"/><circle cx="15.5" cy="19" r="2"/>'),
+    chev: SVG('<path d="M9 6l6 6-6 6"/>'),
     x: M.icons.close,
     copy: M.icons.copy,
   };
@@ -841,10 +916,10 @@
   };
 
   const iconBtn = (icon, label, onclick, extra) => el("button", Object.assign({ type: "button", class: "mogg-tg-ic", "aria-label": label, title: label, html: icon, onclick }, extra || {}));
-  function cover(url, cls) {
+  function cover(url, cls, icon) {
     return url
       ? el("img", { class: cls, src: url, alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer" })
-      : el("span", { class: cls + " none", html: IC.note });
+      : el("span", { class: cls + " none", html: icon || IC.note });
   }
   function face(m) {
     if (m.avatar) return el("img", { class: "mogg-tg-face", src: m.avatar, alt: "", title: m.name, draggable: "false", referrerpolicy: "no-referrer" });
@@ -915,10 +990,11 @@
         el("span", { class: "mogg-tg-cover none", html: IC.note }),
         el("div", { class: "mogg-tg-now-txt" },
           el("b", null, "Nothing playing yet"),
-          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a playlist and choose Add to queue.")));
+          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + ".")));
     }
     const can = canControl();
     const by = who(r, t.by);
+    const grp = t.g != null && r.groups ? r.groups[t.g] : null;
     const paused = r.play.paused || hold;
     const bar = el("div", {
       class: "mogg-tg-bar", role: "slider", "aria-label": "Song position", "aria-valuemin": "0", "aria-valuemax": String(Math.round((t.duration || 0) / 1000)),
@@ -940,7 +1016,8 @@
           iconBtn(paused ? IC.play : IC.pause, paused ? "Play" : "Pause", paused ? control.resume : control.pause, { class: "mogg-tg-ic main" }),
           iconBtn(IC.next, "Next", control.next, { disabled: !can }),
           el("span", { class: "mogg-tg-sync" }),
-          by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null)));
+          grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
+            : by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null)));
   }
 
   function trackRow(r, t, i, acts) {
@@ -952,12 +1029,46 @@
       acts ? el("div", { class: "mogg-tg-acts" }, acts) : el("span"));
   }
 
+  const addWord = () => (menuReady ? "Add to lobby" : "Add to queue");
+
+  // A playlist or album in the queue: one row with its cover and name; a
+  // click opens it up to show its songs.
+  function groupRow(r, grp, songs, at, acts) {
+    const can = canControl(), open = openGroups.has(grp.id);
+    const toggle = () => { if (open) openGroups.delete(grp.id); else openGroups.add(grp.id); emit(); };
+    const by = who(r, grp.by);
+    return el("li", { class: "mogg-tg-grp" + (open ? " open" : "") },
+      el("div", {
+        class: "mogg-tg-row head", role: "button", tabindex: "0", "aria-expanded": String(open), title: open ? "Hide the songs" : "Show the songs",
+        onclick: (e) => { if (!e.target.closest(".mogg-tg-acts")) toggle(); },
+        onkeydown: (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); toggle(); } },
+      },
+        el("span", { class: "mogg-tg-n chev", html: IC.chev }),
+        cover(grp.image, "mogg-tg-thumb", IC.list),
+        el("div", { class: "mogg-tg-row-txt" }, el("b", { title: grp.name }, grp.name), el("span", null, songs.length + " songs")),
+        el("span", { class: "mogg-tg-who" }, by),
+        el("div", { class: "mogg-tg-acts" },
+          can ? iconBtn(IC.play, "Play now", () => command({ type: "play", g: grp.id })) : null,
+          can || grp.by === T.you ? confirmBtn("grp:" + grp.id, IC.x, "Remove all " + songs.length + " songs", "Remove?", () => command({ type: "remove", g: grp.id })) : null)),
+      open ? el("ol", { class: "mogg-tg-list sub" }, songs.map((t, k) => trackRow(r, t, at + k, acts(t)))) : null);
+  }
+
   function queueView(r) {
     const can = canControl(), host = isHost();
-    const rows = r.queue.map((t, i) => trackRow(r, t, i, [
+    const acts = (t) => [
       can ? iconBtn(IC.play, "Play now", () => command({ type: "play", qid: t.qid })) : null,
       can || t.by === T.you ? iconBtn(IC.x, "Remove", () => command({ type: "remove", qid: t.qid })) : null,
-    ]));
+    ];
+    // Songs of one playlist that sit next to each other in the queue become one row.
+    const rows = [];
+    for (let i = 0; i < r.queue.length;) {
+      const t = r.queue[i], grp = t.g != null ? r.groups[t.g] : null;
+      let j = i + 1;
+      while (grp && j < r.queue.length && r.queue[j].g === t.g) j++;
+      if (grp && j - i > 1) rows.push(groupRow(r, grp, r.queue.slice(i, j), i, acts));
+      else { rows.push(trackRow(r, t, i, acts(t))); j = i + 1; }
+      i = j;
+    }
     const c = r.context;
     return el("section", { class: "mogg-tg-sec" },
       el("div", { class: "mogg-tg-sec-h" },
@@ -965,7 +1076,7 @@
         host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
-        : el("p", { class: "mogg-tg-empty" }, "The queue is empty. Right-click a song, album or playlist in Spotify and choose Add to queue."),
+        : el("p", { class: "mogg-tg-empty" }, "The queue is empty. Right-click a song, album or playlist in Spotify and choose " + addWord() + "."),
       c && c.tracks && c.tracks.length ? el("div", { class: "mogg-tg-ctx" },
         el("div", { class: "mogg-tg-ctx-h" }, "Then from ", el("b", null, c.name), " · " + c.total + (c.total === 1 ? " song" : " songs")),
         el("ol", { class: "mogg-tg-list dim" }, c.tracks.slice(0, 5).map((t, i) => trackRow(r, t, r.queue.length + i, null))),
@@ -1147,6 +1258,14 @@
 .mogg-tg-ctx-h{padding:0 8px 6px;font-size:12.5px;color:var(--mh-sub)}
 .mogg-tg-ctx-h b{font-weight:700;color:var(--mh-text)}
 .mogg-tg-list.dim .mogg-tg-row{opacity:.72}
+.mogg-tg-row.head{cursor:pointer}
+.mogg-tg-row.head:focus-visible{outline:2px solid var(--mh-accent);outline-offset:-2px}
+.mogg-tg-n.chev{display:grid;justify-items:end;color:var(--mh-sub)}
+.mogg-tg-n.chev svg{width:16px;height:16px;transition:transform .15s ease}
+.mogg-tg-grp.open .mogg-tg-n.chev svg{transform:rotate(90deg)}
+.mogg-tg-row.head:hover .mogg-tg-n.chev{color:var(--mh-text)}
+.mogg-tg-list.sub{margin:2px 0 6px 22px;padding-left:12px;border-left:2px solid var(--mh-fill2)}
+@media (prefers-reduced-motion:reduce){.mogg-tg-n.chev svg{transition:none}}
 .mogg-tg-more{margin:0;padding:4px 8px 0 42px;font-size:12px;color:var(--mh-sub)}
 
 .mogg-tg-people{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px}
@@ -1186,6 +1305,7 @@
       S.Player.addEventListener("songchange", nudge);
     }
     setInterval(badge, 3000);
+    (async () => { for (let i = 0; i < 60 && !addMenu(); i++) await M.sleep(1000); })(); // Spicetify may add its menu API a little later
     // Back into last time's lobby after a restart.
     const saved = readJSON(LOBBY_KEY);
     if (saved && normCode(saved.code) && Date.now() - (saved.at || 0) < REJOIN_MS && serverURL()) join(saved.code, true);

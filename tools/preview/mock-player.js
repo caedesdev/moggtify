@@ -6,7 +6,9 @@
  *   ?ads=60         an ad (5 s) at the next song change once 60 s have played
  *   ?blocked=3      song 3 can't be played here
  * PlayerAPI has the real method names, so Moggtify can steer it the way it
- * steers Spotify. The left sidebar becomes two clickable playlists.
+ * steers Spotify. The left sidebar becomes two clickable playlists; right-click
+ * a playlist or song for Spotify's "Add to queue" and items extensions
+ * registered with Spicetify.ContextMenu.
  */
 (function () {
   const q = new URLSearchParams(location.search);
@@ -179,6 +181,15 @@
     },
   };
   S.CosmosAsync = { async get() { throw new Error("429 Too Many Requests"); } }; // the Web API is often rate limited
+  // Spicetify.ContextMenu: items extensions add to the right-click menu.
+  const menuItems = new Set();
+  S.ContextMenu = {
+    Item: class {
+      constructor(name, onClick, shouldAdd = () => true, icon) { Object.assign(this, { name, onClick, shouldAdd, icon }); }
+      register() { menuItems.add(this); }
+      deregister() { menuItems.delete(this); }
+    },
+  };
   Object.assign(S.Player, {
     origin: api,
     addEventListener(n, f) { (listeners[n] = listeners[n] || []).push(f); },
@@ -209,6 +220,9 @@
 .mock-song.on b{color:#1ed760}
 .mock-song span{color:#a7a7a7;font-size:12px}
 .mock-song button{opacity:0}.mock-song:hover button{opacity:1}
+.mock-menu{position:fixed;z-index:20;display:flex;flex-direction:column;min-width:180px;padding:4px;border-radius:6px;background:#282828;box-shadow:0 16px 24px rgba(0,0,0,.5)}
+.mock-menu button{all:unset;padding:10px 12px;border-radius:3px;color:#eee;font:500 14px/1 system-ui;cursor:pointer}
+.mock-menu button:hover{background:#3e3e3e}
 .mock-who{position:fixed;left:8px;bottom:84px;z-index:5;padding:4px 10px;border-radius:99px;background:#7c5cff;color:#fff;font:700 12px/1.6 system-ui}`;
   document.head.append(css);
   function sidebar() {
@@ -224,10 +238,12 @@
       head.querySelector("b").textContent = pl.name;
       head.querySelector(".go").onclick = () => api.play({ uri }, { featureIdentifier: "playlist" }, {});
       // Spotify's "Add to queue" on a playlist: reads it, then queues every song.
-      head.querySelector("button:last-child").onclick = async () => {
+      const queueList = async () => {
         const r = await S.Platform.PlaylistAPI.getContents(uri, { limit: 100 });
-        api.addToQueue(r.items.map((i) => ({ uri: i.uri, uid: i.uid })));
+        api.addToQueue(r.items.map((i) => ({ uri: i.uri, uid: null })));
       };
+      head.querySelector("button:last-child").onclick = queueList;
+      head.oncontextmenu = (e) => openMenu(e, [uri], [], "", queueList);
       lib.append(head);
       pl.items.forEach((t, index) => {
         const row = document.createElement("div");
@@ -237,6 +253,7 @@
         row.firstChild.textContent = String(index + 1);
         row.querySelector("b").textContent = t.name;
         row.querySelector(":scope > div > span").textContent = t.artists[0].name + " · " + fmt(t.duration.milliseconds);
+        row.oncontextmenu = (e) => openMenu(e, [t.uri], [t.uid], uri, () => api.addToQueue([{ uri: t.uri, uid: null }]));
         row.onclick = (e) => {
           if (e.target.closest("button")) { api.addToQueue([{ uri: t.uri }]); return; }
           api.play({ uri }, { featureIdentifier: "playlist" }, { skipTo: { uid: t.uid, uri: t.uri, index } });
@@ -245,6 +262,30 @@
       });
     }
   }
+  // A right-click menu like Spotify's: its own "Add to queue", then what
+  // extensions registered (shown when their shouldAdd says so).
+  function openMenu(e, uris, uids, contextUri, addToQueue) {
+    e.preventDefault();
+    document.querySelectorAll(".mock-menu").forEach((m) => m.remove());
+    const menu = document.createElement("div");
+    menu.className = "mock-menu";
+    menu.setAttribute("role", "menu");
+    const item = (label, run) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.textContent = label;
+      b.onclick = () => { menu.remove(); run(); };
+      menu.append(b);
+    };
+    item("Add to queue", addToQueue);
+    for (const it of menuItems) { try { if (it.shouldAdd(uris, uids, contextUri)) item(it.name, () => it.onClick(uris, uids, contextUri)); } catch (err) { console.error(err); } }
+    menu.style.left = e.clientX + "px";
+    menu.style.top = e.clientY + "px";
+    document.body.append(menu);
+    setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
+  }
+
   // The now playing bar, driven by the fake player.
   function bar() {
     const st = api.getState(), it = st.item;

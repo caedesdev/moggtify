@@ -89,7 +89,7 @@ After Install, Spotify restarts with Moggtify. In the top bar, right next to the
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
 - **Marketplace.** The full Spicetify Marketplace, right inside Moggtify: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
-- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue. See [How does Listen together work?](#faq)
+- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
@@ -185,7 +185,7 @@ No. Moggtify doesn't block or skip ads and doesn't unlock Premium features. It c
 No Premium needed, but everyone in the lobby needs Moggtify.
 
 - **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
-- **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby, and **Add to queue** puts it in the lobby's queue. The tab shows what's playing, what's next and who's listening.
+- **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The host decides** whether everyone can play, pause and skip, or only the host. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 

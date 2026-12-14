@@ -166,6 +166,64 @@ test("remove, next-up and clear", () => {
   assert.equal(room.queue.length, 0);
 });
 
+test("groups: a playlist is one entry that can be played or removed as a whole", () => {
+  const { room, a, b, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1)] }, t0); // starts right away
+  const from = { uri: "spotify:playlist:" + id22(50), name: "  Road  Trip ", image: "https://i.scdn.co/image/abc" };
+  apply(room, b, { type: "add", tracks: [track(2), track(3), track(4)], from }, t0);
+  apply(room, a, { type: "add", tracks: [track(5)], from }, t0); // one song is no group
+  const g = room.queue[0].g;
+  assert.ok(Number.isInteger(g));
+  assert.deepEqual(room.queue.map((t) => t.g), [g, g, g, undefined]);
+  assert.deepEqual(room.groups[g], { id: g, name: "Road Trip", image: "https://i.scdn.co/image/abc", uri: from.uri, by: b });
+  assert.deepEqual(publicState(room, true).groups[g].name, "Road Trip");
+  // Bad group data is cleaned or dropped, the songs still get in.
+  apply(room, a, { type: "add", tracks: [track(6), track(7)], from: { name: "", uri: "javascript:x" } }, t0);
+  assert.equal(room.queue.at(-1).g, undefined);
+  apply(room, a, { type: "add", tracks: [track(8), track(9)], from: { name: "X", uri: "javascript:x", image: "https://evil.example/x.png" } }, t0);
+  const g2 = room.queue.at(-1).g;
+  assert.deepEqual([room.groups[g2].uri, room.groups[g2].image], ["", ""]);
+
+  // Play the group: its first song now, the rest right after.
+  apply(room, a, { type: "play", g }, t0 + 1000);
+  assert.equal(room.now.uri, track(2).uri);
+  assert.deepEqual(room.queue.slice(0, 2).map((t) => t.uri), [track(3).uri, track(4).uri]);
+  assert.ok(room.groups[g], "kept while its songs play");
+
+  // Remove the group: all of its queued songs go, the group too once nothing of it is left.
+  apply(room, a, { type: "remove", g }, t0 + 2000);
+  assert.equal(room.queue.some((t) => t.g === g), false);
+  assert.ok(room.groups[g], "the playing song still belongs to it");
+  apply(room, a, { type: "next" }, t0 + 3000);
+  assert.equal(room.groups[g], undefined);
+  assert.equal(apply(room, a, { type: "remove", g }, t0).error, "gone");
+  assert.equal(apply(room, a, { type: "play", g: 9999 }, t0).error, "gone");
+
+  // Clearing the queue takes the groups with it.
+  apply(room, a, { type: "clear" }, t0 + 4000);
+  assert.deepEqual(Object.keys(room.groups).filter((k) => !room.now || Number(k) !== room.now.g), []);
+});
+
+test("groups: without control, guests remove only what they added; old lobbies work", () => {
+  const { room, a, b, t0 } = lobby();
+  apply(room, a, { type: "setting", key: "guestsControl", value: false }, t0);
+  apply(room, a, { type: "add", tracks: [track(1)] }, t0);
+  const from = { name: "Mix" };
+  apply(room, a, { type: "add", tracks: [track(2), track(3)], from }, t0);
+  apply(room, b, { type: "add", tracks: [track(4), track(5)], from }, t0);
+  const [ga, gb] = [room.queue[0].g, room.queue[2].g];
+  assert.equal(apply(room, b, { type: "remove", g: ga }, t0).error, "not_allowed");
+  assert.equal(apply(room, b, { type: "play", g: gb }, t0).error, "not_allowed");
+  assert.equal(apply(room, b, { type: "remove", g: gb }, t0).error, undefined);
+  assert.equal(room.queue.length, 2);
+  // A lobby saved before groups existed.
+  const old = lobby();
+  delete old.room.groups;
+  apply(old.room, old.a, { type: "add", tracks: [track(1), track(2), track(3)], from }, t0);
+  assert.equal(Object.keys(old.room.groups).length, 1);
+  assert.deepEqual(publicState(createRoom("ABCDEF", 0), true).groups, {});
+});
+
 test("guests: with control off they can add and remove their own songs only", () => {
   const { room, a, b, t0 } = lobby();
   apply(room, a, { type: "setting", key: "guestsControl", value: false }, t0);
