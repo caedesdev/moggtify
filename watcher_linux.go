@@ -57,6 +57,13 @@ func (h *watcherHandle) release() {
 
 // wait sleeps for d and reports whether the helper was asked to stop.
 func (h *watcherHandle) wait(d time.Duration) bool {
+	// A stop that is already there wins; select alone picks at random when
+	// the timer is due, too.
+	select {
+	case <-h.stop:
+		return true
+	default:
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
