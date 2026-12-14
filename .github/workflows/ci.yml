@@ -48,6 +48,11 @@ jobs:
       - name: Check designs
         run: node tools/check-designs.mjs
 
+      - name: Check Moggtify Web
+        run: |
+          go run . --dump-userscript dist/moggtify.user.js
+          node tools/check-userscript.mjs dist/moggtify.user.js
+
       - name: Test the lobby server
         working-directory: together
         run: node --test
@@ -65,6 +70,13 @@ jobs:
         with:
           name: Moggtify
           path: dist/Moggtify.exe
+          if-no-files-found: error
+
+      - name: Upload moggtify.user.js
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moggtify-web
+          path: dist/moggtify.user.js
           if-no-files-found: error
 
   linux:

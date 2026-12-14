@@ -13,7 +13,7 @@ import (
 
 const (
 	AppName    = "Moggtify"
-	AppVersion = "1.6.0"
+	AppVersion = "1.7.0"
 	RepoURL    = "https://github.com/caedesdev/moggtify"
 	// TogetherServer is the lobby server for Listen together (together/ in
 	// this repository, a Cloudflare Worker), as wss://…. Empty: no Together tab.

@@ -8,12 +8,12 @@
 
 One click adds the Marketplace, a hand-picked set of extensions and Moggtify's own designs to the Spotify desktop app. No terminal, nothing to configure.
 
-[**Download Moggtify.exe**](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe) &nbsp;·&nbsp; [Linux](#linux) &nbsp;·&nbsp; [Releases](https://github.com/caedesdev/moggtify/releases) &nbsp;·&nbsp; [FAQ](#faq) &nbsp;·&nbsp; [Build from source](#build-from-source)
+[**Download Moggtify.exe**](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe) &nbsp;·&nbsp; [Linux](#linux) &nbsp;·&nbsp; [Web & Android](#web-and-android) &nbsp;·&nbsp; [Releases](https://github.com/caedesdev/moggtify/releases) &nbsp;·&nbsp; [FAQ](#faq) &nbsp;·&nbsp; [Build from source](#build-from-source)
 
 [![CI](https://github.com/caedesdev/moggtify/actions/workflows/ci.yml/badge.svg)](https://github.com/caedesdev/moggtify/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/caedesdev/moggtify?sort=semver&color=1ed760)](https://github.com/caedesdev/moggtify/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1ed760)](LICENSE)
-[![Windows 10 and 11, Linux](https://img.shields.io/badge/Windows%2010%20%7C%2011%20%C2%B7%20Linux-1ed760)](#install)
+[![Windows 10 and 11, Linux, web](https://img.shields.io/badge/Windows%2010%20%7C%2011%20%C2%B7%20Linux%20%C2%B7%20Web-1ed760)](#install)
 
 <img src="docs/screenshots/loader.png" width="860" alt="The Moggtify loader with its three actions: Install, Repair and Remove Moggtify">
 
@@ -94,6 +94,18 @@ sha256sum -c Moggtify-linux-amd64.sha256 && chmod +x Moggtify-linux-amd64 && ./M
 
 </details>
 
+### Web and Android
+
+Moggtify Web brings the designs, the Studio, the extras, configs and Listen together to Spotify's web player at [open.spotify.com](https://open.spotify.com). It's a userscript:
+
+1. Install a userscript manager: [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
+2. Open [**moggtify.user.js**](https://github.com/caedesdev/moggtify/releases/latest/download/moggtify.user.js) and click **Install**.
+3. Open or reload open.spotify.com. The Moggtify button sits in the top bar, next to your profile picture.
+
+**Android:** the Spotify app can't be modded, but the web player can. Install Firefox, add Violentmonkey or Tampermonkey from its add-ons, then follow the steps above. On open.spotify.com, turn on **Desktop site** in Firefox's menu and allow DRM content when Firefox asks: Spotify needs both to play music.
+
+Chrome and Edge ask for one more switch: turn on **Allow User Scripts** for Tampermonkey in the extension's details (older versions: **Developer mode**). Your userscript manager installs updates. The Marketplace and Spicetify extensions need the desktop app.
+
 ## The loader: three actions
 
 The Moggtify app (the *loader*) does three things, and only these three:
@@ -131,6 +143,15 @@ After Install, Spotify restarts with Moggtify. In the top bar, right next to the
 </p>
 
 ## FAQ
+
+<details>
+<summary><b>Does Moggtify work on my phone?</b></summary>
+
+<br>
+
+Not in the Spotify app: it can't be changed. Use Spotify's web player in Firefox for Android with Moggtify Web instead, see [Web and Android](#web-and-android). Listen together works between all of them, so friends on a phone, on Windows and on Linux can share one lobby.
+
+</details>
 
 <details>
 <summary><b>I don't see the Moggtify icon in Spotify.</b></summary>
@@ -361,6 +382,7 @@ The first command writes a preview to open in any browser; add a query such as `
 **More helpers**
 
 - `go run . --dump-extension dist/moggtify.js` writes the in-Spotify bundle exactly as Install would.
+- `go run . --dump-userscript dist/moggtify.user.js` writes Moggtify Web, the file the release ships. `node tools/check-userscript.mjs dist/moggtify.user.js` checks it; `node tools/web-check.mjs dist/moggtify.user.js` tries it on open.spotify.com in a headless Edge or Chrome with a temporary profile and saves screenshots.
 - Set `MOGG_DEBUG=1` before starting the loader to enable the WebView2 DevTools.
 - Set `MOGG_UI=browser` to get the Linux-style window on Windows: the same page, served on `127.0.0.1` and opened in your browser. `MOGG_NO_BROWSER=1` only prints its address.
 - `tools/linux-e2e.sh` is the Linux end-to-end test CI runs: it installs the real Spotify package, then install, the helper after a Spotify update, repair, the window and uninstall. It changes the system, so run it only in a throwaway VM.
@@ -374,6 +396,7 @@ webui.go            the window on Linux: the loader page on 127.0.0.1, token-che
 cli.go              Linux terminal commands: install, repair, uninstall, status
 engine.go           downloads and drives Spicetify, installs the Marketplace, patch/restore
 catalog.go          the curated extensions and apps, builds the moggtify.js bundle
+userscript.go       Moggtify Web: the same bundle as a userscript for open.spotify.com
 updater.go          finds, downloads, verifies and installs new Moggtify releases
 bridge.go           token-protected 127.0.0.1 API that Spotify uses for update status
 sharing.go          config export/import: switches extensions and apps, saves files to Downloads
@@ -387,9 +410,11 @@ paths.go            version, folders, config.json, file helpers
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + update notice), together.js (Listen together),
-                    themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page)
+                    themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
+                    web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check), linux-e2e.sh,
+                    check-userscript.mjs + web-check.mjs (Moggtify Web),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres
 docs/screenshots/   images used in this README

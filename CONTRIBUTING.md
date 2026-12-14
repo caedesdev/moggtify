@@ -89,6 +89,7 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 - `app/`: the custom app that gives Moggtify its own page and top-bar icon next to the Marketplace
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
+- `web/shim.js`: Moggtify Web's stand-in for Spicetify on open.spotify.com; it finds Spotify's player and services in the web player
 
 To see the exact file Install writes into Spicetify:
 
@@ -100,6 +101,7 @@ go run . --dump-extension dist/moggtify.js
 - Colors flow through Spicetify's `--spice-*` variables; a design sets those, exactly like a Spicetify theme.
 - `node tools/check-designs.mjs` validates `runtime/themes.json`: schema and WCAG contrast for every design. CI runs it; add `--strict` to fail on advisory warnings too.
 - The bundler wraps each extra in `try/catch`, so one broken extra can't take down the others. Keep extras self-contained anyway.
+- The same runtime ships as Moggtify Web: `go run . --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.
 
 ## Tests
 
@@ -160,7 +162,7 @@ go test -run SandboxSpotifyUpdate -v
 
 - One topic per pull request, with a short description of the user-visible change.
 - For UI changes, attach before/after screenshots from `screenshot.ps1`.
-- CI (gofmt, vet, tests, design check, build, and on Linux the end-to-end run) must be green. Every CI run attaches the built `Moggtify.exe` and `Moggtify-linux-amd64` as artifacts, so reviewers can try them.
+- CI (gofmt, vet, tests, design check, build, and on Linux the end-to-end run) must be green. Every CI run attaches the built `Moggtify.exe`, `Moggtify-linux-amd64` and `moggtify.user.js` as artifacts, so reviewers can try them.
 
 ## Reporting bugs
 
@@ -176,6 +178,6 @@ Use the [bug report form](https://github.com/caedesdev/moggtify/issues/new/choos
    git push origin v1.1.0
    ```
 
-3. The **Release** workflow checks that the tag matches `AppVersion`, runs the tests, builds `Moggtify.exe` and `Moggtify-linux-amd64` (the Linux file only after the end-to-end run passes) and publishes both with their `.sha256` files and generated release notes. Tags with a suffix, such as `v1.1.0-beta.1`, become pre-releases. The release notes start with the version's section from [`CHANGELOG.md`](CHANGELOG.md).
+3. The **Release** workflow checks that the tag matches `AppVersion`, runs the tests, builds `Moggtify.exe`, `Moggtify-linux-amd64` (only after the end-to-end run passes) and `moggtify.user.js`, and publishes them with the `.sha256` files and generated release notes. Tags with a suffix, such as `v1.1.0-beta.1`, become pre-releases. The release notes start with the version's section from [`CHANGELOG.md`](CHANGELOG.md).
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

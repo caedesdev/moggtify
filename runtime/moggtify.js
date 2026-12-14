@@ -10,6 +10,8 @@
 
   const VERSION = "__MOGG_VERSION__";
   const CFG = window.__MOGG_CONFIG || {};
+  // Moggtify Web: a userscript on open.spotify.com, no Spicetify, no helper.
+  const WEB = CFG.platform === "web";
   const EXTRAS = Array.isArray(window.__MOGG_EXTENSIONS) ? window.__MOGG_EXTENSIONS : [];
   const STATE_KEY = "moggtify:state";
   const SETTINGS_KEY = "moggtify:settings";
@@ -1237,7 +1239,7 @@
       el("section", { class: "mogg-sec" },
         el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "Accent"), el("p", null, "Give any design your own highlight color."))),
         vibeNote, row),
-      el("div", { class: "mogg-note" }, el("span", { html: ICONS.info }),
+      WEB ? null : el("div", { class: "mogg-note" }, el("span", { html: ICONS.info }),
         el("p", null, el("b", null, "Using a Marketplace theme? "), "Marketplace themes and Moggtify designs both recolor Spotify. Pick ",
           el("b", null, (DESIGNS[0] && DESIGNS[0].name) || "Spotify"), " here so they don't fight.")));
 
@@ -1738,6 +1740,7 @@
     async update() {
       const i = this.info();
       this.actionError = "";
+      if (WEB) { openExternal(DOWNLOAD || i.url); toast("Your userscript manager opens – click Update, then reload this page.", 6000); return; }
       if (i.via !== "bridge") { openExternal(DOWNLOAD || i.url); toast("Downloading the new Moggtify – run it and click Install."); return; }
       this.action = "update"; this.changed();
       try { await this.bridge("/v1/update", true); }
@@ -1835,10 +1838,10 @@
           if (i.mode === "auto" && i.via === "bridge") return; // it installs on its own; we show "ready"
           this.show({
             key: "available", eyebrow: "Update available", title: "Moggtify " + v + " is here",
-            text: i.via === "bridge" ? "Install it now – your designs and extras stay as they are." : "Download it and run it once – your designs and extras stay as they are.",
+            text: i.via === "bridge" || WEB ? "Install it now – your designs and extras stay as they are." : "Download it and run it once – your designs and extras stay as they are.",
             bullets: noteLines(i.notes, 3),
             actions: [
-              { label: i.via === "bridge" ? "Update now" : "Download", primary: true, run: () => Updates.update() },
+              { label: i.via === "bridge" || WEB ? "Update now" : "Download", primary: true, run: () => Updates.update() },
               { label: "Later", run: () => this.snooze(i.version) },
               notesBtn,
             ].filter(Boolean),
@@ -1934,7 +1937,7 @@
       let title = "You're up to date", text = "Moggtify " + VERSION + " is the newest version.", tone = "ok", act = null;
       if (i.state === "ready") { title = "Moggtify " + i.version + " is installed"; text = i.pendingApply ? "Restart Spotify once to switch it on." : "Reload Spotify to switch to it."; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => (i.pendingApply ? Updates.restart() : location.reload()) }, i.pendingApply ? "Restart Spotify" : "Reload now"); }
       else if (i.state === "downloading" || i.state === "installing") { title = (i.state === "downloading" ? "Downloading " : "Installing ") + "Moggtify " + i.version; text = i.state === "downloading" ? Math.round(i.progress * 100) + "%" : "Almost done …"; tone = "busy"; }
-      else if (i.available) { title = "Moggtify " + i.version + " is available"; text = helper ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, helper ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
+      else if (i.available) { title = "Moggtify " + i.version + " is available"; text = helper || WEB ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, helper || WEB ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
       else if (i.state === "error" && i.error) { title = "The last update didn't work"; text = i.error; tone = "bad"; }
       else if (i.state === "checking" || Updates.action === "check") { title = "Looking for updates …"; text = "Asking GitHub."; tone = "busy"; }
       else if (!i.via) { title = "Can't check right now"; text = "GitHub isn't reachable. Moggtify tries again later."; tone = "dim"; }
@@ -1957,7 +1960,9 @@
       const seg = el("div", { class: "mogg-seg", role: "radiogroup", "aria-label": "How Moggtify updates" },
         modes.map(([id, label, hint]) => el("button", { type: "button", role: "radio", class: "mogg-seg-btn", "aria-checked": String(helper && i.mode === id), disabled: !helper, title: hint,
           onclick: () => Updates.setMode(id).then(draw) }, el("b", null, label), el("small", null, hint))));
-      box.append(el("section", { class: "mogg-sec" },
+      if (WEB) box.append(el("section", { class: "mogg-sec" },
+        el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "How Moggtify updates"), el("p", null, "Your userscript manager (Tampermonkey or Violentmonkey) installs new versions from the official GitHub releases on its own.")))));
+      else box.append(el("section", { class: "mogg-sec" },
         el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "How Moggtify updates"), el("p", null, "Updates come straight from the official GitHub releases and are checked against their SHA-256 checksum."))),
         seg,
         helper ? null : el("div", { class: "mogg-note", style: "margin-top:14px" }, el("span", { html: ICONS.info }),
@@ -1969,8 +1974,12 @@
         el("dl", { class: "mogg-facts" },
           fact("Version", "Moggtify " + (CFG.version || VERSION)),
           fact("Last check", ago(i.checked)),
-          fact("Shortcut", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")),
+          WEB ? null : fact("Shortcut", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")), // browsers keep Ctrl+Shift+M
           fact("Source", REPO ? link(REPO, REPO.replace(/^https:\/\/(www\.)?/, "")) : "Open source")),
+        WEB ? el("div", { class: "mogg-help" },
+          el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.trash }),
+            el("div", { class: "txt" }, el("div", { class: "nm" }, "Want plain Spotify back?"),
+              el("div", { class: "ds" }, "Switch Moggtify off in your userscript manager and reload the page.")))) :
         el("div", { class: "mogg-help" },
           el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.wrench }),
             el("div", { class: "txt" }, el("div", { class: "nm" }, "Moggtify gone after a Spotify update?"),
@@ -2030,7 +2039,7 @@
       if (Updates.via === "bridge" && ["auto", "notify", "off"].includes(mode)) p.updates = mode;
       if (!want("designs")) { delete p.design; delete p.accent; delete p.custom; }
       if (!want("extras")) delete p.extras;
-      if (!want("items")) { delete p.extensions; delete p.apps; }
+      if (!want("items") || WEB) { delete p.extensions; delete p.apps; }
       if (part && part !== "all") delete p.updates;
       return p;
     },
@@ -2115,7 +2124,7 @@
       const cat = this.catalog();
       const now = { extensions: this.activeIds(CFG.extensions), apps: this.activeIds(CFG.apps) };
       const l2 = [];
-      for (const key of ["extensions", "apps"]) {
+      for (const key of WEB ? [] : ["extensions", "apps"]) {
         if (!p[key]) continue;
         const nm = (id) => (cat[key].find((c) => c.id === id) || {}).name || id;
         const on = p[key].filter((id) => !now[key].includes(id)).map(nm);
@@ -2155,7 +2164,7 @@
       if (pick.extras && p.extras) {
         for (const [id, v] of Object.entries(p.extras)) if (v !== isEnabled(id)) setExtraEnabled(id, v);
       }
-      if (pick.items && (p.extensions || p.apps)) {
+      if (pick.items && (p.extensions || p.apps) && !WEB) {
         if (!BRIDGE) out.error = "Extensions and apps need the Moggtify helper. Open the Moggtify app and click Repair, then load the config again.";
         else {
           try {
@@ -2176,7 +2185,7 @@
       ["designs", "Designs"],
       ["extras", "Extras"],
       ["items", "Extensions & apps"],
-    ];
+    ].filter(([id]) => !(WEB && id === "items"));
     const partLabel = { designs: "designs", extras: "extras", items: "extensions & apps" };
     let loaded = null;    // {config, groups, only}
     let errText = "", applying = false, restartNote = false, wantPart = "all";
@@ -2322,6 +2331,7 @@
     { id: "config", label: "Config", icon: ICONS.config, sub: "Save your whole setup as a config file, restore it, or load one from a friend.", render: renderConfigTab },
     { id: "updates", label: "Updates", icon: ICONS.update, sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
   ];
+  if (WEB) TABS.splice(TABS.findIndex((t) => t.id === "marketplace"), 1); // Spicetify's Marketplace is desktop-only
   const tabId = (id) => { id = TAB_ALIAS[id] || id; return TABS.some((t) => t.id === id) ? id : null; };
   // For parts of the runtime in their own file (Listen together). Tabs added
   // before the hub opens show up in it; "before" names the tab to sit in front of.

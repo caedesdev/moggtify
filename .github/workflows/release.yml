@@ -97,6 +97,12 @@ jobs:
         working-directory: dist
         run: sha256sum Moggtify-linux-amd64 > Moggtify-linux-amd64.sha256
 
+      # Moggtify Web: the same runtime as a userscript for the web player.
+      - name: Build moggtify.user.js
+        run: |
+          go run . --dump-userscript dist/moggtify.user.js
+          node tools/check-userscript.mjs dist/moggtify.user.js
+
       - name: Keep the files for publishing
         uses: actions/upload-artifact@v4
         with:
@@ -104,6 +110,7 @@ jobs:
           path: |
             dist/Moggtify-linux-amd64
             dist/Moggtify-linux-amd64.sha256
+            dist/moggtify.user.js
           if-no-files-found: error
 
   publish:
@@ -131,7 +138,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          $names = 'Moggtify.exe', 'Moggtify.exe.sha256', 'Moggtify-linux-amd64', 'Moggtify-linux-amd64.sha256'
+          $names = 'Moggtify.exe', 'Moggtify.exe.sha256', 'Moggtify-linux-amd64', 'Moggtify-linux-amd64.sha256', 'moggtify.user.js'
           $files = $names | ForEach-Object { Join-Path dist $_ }
           foreach ($f in $files) { if (-not (Test-Path $f)) { Write-Output "::error::$f is missing"; exit 1 } }
           $sum = @{}
@@ -139,6 +146,8 @@ jobs:
             $sum[$n] = (Get-Content (Join-Path dist "$n.sha256") -Raw).Substring(0, 64)
             "SHA-256 of ``$n``: ``$($sum[$n])``" >> $env:GITHUB_STEP_SUMMARY
           }
+          $sum['moggtify.user.js'] = (Get-FileHash dist/moggtify.user.js -Algorithm SHA256).Hash.ToLowerInvariant()
+          "SHA-256 of ``moggtify.user.js``: ``$($sum['moggtify.user.js'])``" >> $env:GITHUB_STEP_SUMMARY
 
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
@@ -169,8 +178,11 @@ jobs:
             'curl -fsSL https://raw.githubusercontent.com/caedesdev/moggtify/main/install.sh | sh'
             '```'
             ''
+            '**Web and Android:** install the Tampermonkey or Violentmonkey extension (on Android in Firefox), then click **moggtify.user.js** below and choose **Install**. Moggtify then shows up on open.spotify.com.'
+            ''
             "SHA-256 of ``Moggtify.exe``: ``$($sum['Moggtify.exe'])``"
             "SHA-256 of ``Moggtify-linux-amd64``: ``$($sum['Moggtify-linux-amd64'])``"
+            "SHA-256 of ``moggtify.user.js``: ``$($sum['moggtify.user.js'])``"
           ) | Set-Content -Path $notes -Encoding utf8
           $extra = @()
           if ($env:TAG -like '*-*') { $extra += '--prerelease' }

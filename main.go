@@ -42,6 +42,18 @@ func main() {
 		if err := os.WriteFile(out, buildExtras(defaultConfig()), 0o644); err != nil {
 			os.Exit(1)
 		}
+	case hasFlag("--dump-userscript"):
+		// Moggtify Web: write the userscript (a release file, like the exe).
+		out := "dist/" + userscriptAsset
+		for i, a := range os.Args {
+			if strings.EqualFold(a, "--dump-userscript") && i+1 < len(os.Args) {
+				out = os.Args[i+1]
+			}
+		}
+		_ = os.MkdirAll(filepath.Dir(out), 0o755)
+		if err := os.WriteFile(out, buildUserscript(), 0o644); err != nil {
+			os.Exit(1)
+		}
 	case hasFlag("--background"):
 		runBackgroundWatcher()
 	case hasFlag("--apply-update"):

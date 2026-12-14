@@ -2,6 +2,11 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.7.0
+
+- New: Moggtify Web, for Spotify's web player in Chrome, Edge and Firefox, and on Android in Firefox. Designs, the Studio, extras, configs and Listen together come along. Install a userscript manager (Tampermonkey or Violentmonkey) and then moggtify.user.js from the release page; the README shows how.
+- Listen together across Windows, Linux and the web: everyone joins the same lobby, wherever they listen.
+
 ## 1.6.0
 
 - New: Moggtify for Linux, for Spotify from Flathub, your package manager, the AUR or spotify-launcher. It installs with one command, shown in the README and on the release page.

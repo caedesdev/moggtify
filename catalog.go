@@ -137,7 +137,7 @@ type clientConfig struct {
 	Repo       string          `json:"repo"`
 	Releases   string          `json:"releases"` // GitHub API, used when the bridge is unreachable
 	Download   string          `json:"download"` // latest Moggtify.exe (Moggtify-linux-amd64 on Linux)
-	Platform   string          `json:"platform"` // windows | linux
+	Platform   string          `json:"platform"` // windows | linux | web
 	Page       string          `json:"page"`     // route of the Moggtify page app
 	Bridge     *bridgeConfig   `json:"bridge,omitempty"`
 	Catalog    catalogRefs     `json:"catalog"` // everything a profile may switch on or off
@@ -198,6 +198,12 @@ func buildExtras(cfg Config) []byte {
 	if cfg.BridgeToken != "" {
 		cc.Bridge = &bridgeConfig{Token: cfg.BridgeToken, Ports: bridgePorts}
 	}
+	return bundleRuntime(cc)
+}
+
+// bundleRuntime is the runtime with its settings in front: the designs, the
+// extras catalog, moggtify.js, Listen together and every bundled extra.
+func bundleRuntime(cc clientConfig) []byte {
 	c, _ := json.Marshal(cc)
 	designs, _ := assets.ReadFile("runtime/themes.json")
 	meta, _ := json.Marshal(extrasCatalog())
