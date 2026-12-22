@@ -2,7 +2,9 @@
  * Moggtify – Listen together
  * Everyone in a lobby hears the same song at the same moment, each in their
  * own Spotify (Free works on desktop). A small lobby server only keeps what's
- * on, where it is and what comes next in step: no audio leaves anyone's PC.
+ * on, where it is and what comes next in step: Spotify's music never leaves
+ * anyone's PC. Your own audio files can play for the lobby too: they go to
+ * the others through the lobby server, which passes them on and keeps nothing.
  *
  * While you're in a lobby, Spotify's own buttons steer the lobby: clicking a
  * song plays it for everyone, "Add to queue" adds to the lobby's queue, and
@@ -19,7 +21,7 @@
   const SERVER_KEY = "moggtify:together-server"; // a different lobby server (development)
   const ID_KEY = "moggtify:together-id";          // who you are to the lobby server (random)
   const LOBBY_KEY = "moggtify:together";          // the lobby to go back to after a restart
-  const PROTOCOL = 1;
+  const PROTOCOL = 2; // 2: plays files
   const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const TRACK = /^spotify:track:[A-Za-z0-9]{22}$/;
   const ORIGIN = { featureIdentifier: "moggtify_together", referrerIdentifier: "moggtify" };
@@ -30,6 +32,15 @@
   const REJOIN_MS = 6 * 3600 * 1000;
   const MAX_ADD = 150;
   const CONTEXT_MAX = 100;
+  const FILE = /^moggtify:file:([A-Za-z0-9]{12,32})$/;
+  const FILE_MAX = 40 * 1024 * 1024; // the lobby server takes no bigger file
+  const PIECE = 128 * 1024;          // files travel in pieces this big
+  const WINDOW = 16;                 // pieces on their way, per send
+  const RATE = 10 * 1024 * 1024;     // bytes a second you send at most: the lobby server refuses more than 12 MB
+  const BURST = 20 * 1024 * 1024;    // …after a first burst this big (the server allows 24 MB)
+  const ACK_EVERY = 4;               // a download confirms every few pieces
+  const AUDIO_TYPES = "audio/*,.mp3,.m4a,.aac,.ogg,.oga,.opus,.wav,.flac,.webm";
+  const AUDIO_EXT = /\.(mp3|m4a|aac|mp4|ogg|oga|opus|wav|flac|webm)$/i;
 
   /* ------------------------------------------------------------------ */
   /* Small helpers                                                       */
@@ -230,7 +241,8 @@
     you: "",
     code: "",
     note: "",       // why the last lobby ended, or joining didn't work
-    sync: "",       // ok | loading | ad | hold | unavailable
+    sync: "",       // ok | loading | ad | hold | unavailable | file | waiting | blocked
+    files: false,   // the lobby server passes files on
   };
   const views = new Set();
   function emit(kind = "state") {
@@ -288,6 +300,7 @@
     let sock;
     try { sock = new WebSocket(base + path); } catch (e) { warn("socket", e); end("offline"); return; }
     ws = sock;
+    sock.binaryType = "arraybuffer"; // pieces of files
     clearTimeout(connectTimer);
     connectTimer = setTimeout(() => {
       if (ws !== sock || T.status === "live") return;
@@ -299,7 +312,7 @@
       if (ws !== sock) return;
       profile().then((p) => { if (ws === sock) send({ type: "hello", key: myKey(), name: p.name, avatar: p.avatar, v: PROTOCOL }); });
     };
-    sock.onmessage = (e) => { if (ws === sock) onMessage(e.data); };
+    sock.onmessage = (e) => { if (ws === sock) { if (typeof e.data === "string") onMessage(e.data); else onPiece(e.data); } };
     sock.onclose = (e) => { if (ws === sock) onClosed(e.code); };
     sock.onerror = () => {}; // the close that follows says what happened
   }
@@ -343,6 +356,9 @@
         toast(said + (d ? " · " + d + " didn't fit" : ""));
         break;
       }
+      case "get": onGet(m); break;
+      case "got": onGot(m); break;
+      case "nofile": onNoFile(m); break;
       case "error": onError(m); break;
       case "kicked": end("kicked"); break;
       case "closed": end("closed"); break;
@@ -356,6 +372,8 @@
     T.you = String(m.you || "");
     T.status = "live";
     T.note = "";
+    T.files = Array.isArray(m.features) && m.features.includes("files");
+    resetTransfers(); // what was on its way when the line dropped is lost: asked for again
     // Clock: a few quick pings now, then one every 15 seconds.
     samples = []; clockReady = false; lastPing = 0; lastPong = Date.now();
     [0, 350, 900, 1700].forEach((ms) => setTimeout(ping, ms));
@@ -363,6 +381,7 @@
     setTimeout(() => { if (!clockReady) { clockReady = true; sync(); } }, 2000);
     engage();
     setRoom(m.state, true);
+    dropStale();
     T.code = (T.room && T.room.code) || T.code;
     writeJSON(LOBBY_KEY, { code: T.code, at: Date.now() });
     clearInterval(loopTimer); loopTimer = setInterval(() => sync(), 1000);
@@ -383,6 +402,10 @@
     s.groups = s.groups && typeof s.groups === "object" ? s.groups : {};
     for (const g of Array.from(openGroups)) if (!s.groups[g]) openGroups.delete(g);
     T.room = s;
+    if (prev && isFile(prev.now) && (!s.now || s.now.qid !== prev.now.qid)) {
+      recent.unshift(fidOf(prev.now));
+      recent.length = Math.min(recent.length, 3);
+    }
     if (prev && !welcome) announce(prev, s);
     const saved = readJSON(LOBBY_KEY);
     if (T.status === "live" && (!saved || Date.now() - (saved.at || 0) > 60000)) writeJSON(LOBBY_KEY, { code: s.code, at: Date.now() });
@@ -396,6 +419,10 @@
     for (const m of b.members) if (!before.has(m.id) && m.id !== T.you) toast(m.name + " joined the lobby");
     for (const m of a.members) if (!after.has(m.id) && m.id !== T.you) toast(m.name + " left the lobby");
     if (b.host === T.you && a.host !== T.you) toast("You're the host now");
+    if (isFile(b.now) && b.now.by !== T.you && (!a.now || a.now.qid !== b.now.qid)) {
+      const m = b.members.find((x) => x.id === b.now.by);
+      toast("“" + b.now.name + "” · a file from " + (m ? m.name : "the lobby"));
+    }
     if (b.host !== T.you && a.settings && b.settings && a.settings.guestsControl !== b.settings.guestsControl) {
       toast(b.settings.guestsControl ? "Everyone can control playback now" : "Only the host controls playback now");
     }
@@ -411,6 +438,11 @@
   };
   function onError(m) {
     const c = String(m.code || "");
+    if (m.for === "piece") { // sending a file: wait a moment, or stop for now
+      if (c === "files_busy") { sends.length = 0; toast("This lobby passed on a lot of files this hour. Try again later.", 4000); }
+      else sendPause = Date.now() + 1000;
+      return;
+    }
     if (["not_found", "kicked", "full", "bad_key"].includes(c)) { end(c); return; } // joining was refused
     if (m.for === "add") adds.shift();
     toast(ERRORS[c] || "");
@@ -456,6 +488,11 @@
     clearTimeout(armed && armed.timer); armed = null;
     welcomed = false; creating = false; rejoining = false; hold = false; pending = null; adopt = null; lastQid = null; settle = null; lastMenu = null; adds.length = 0; openGroups.clear();
     failed.clear(); told.clear();
+    resetTransfers();
+    dropAudio();
+    for (const url of have.values()) URL.revokeObjectURL(url);
+    have.clear(); mine.clear(); missing.clear();
+    recent.length = 0; T.files = false; readyFor = null; blocked = false;
     if (reason !== "expired_offline") writeJSON(LOBBY_KEY, null);
     if (wasIn && (reason === "kicked" || reason === "closed")) toast(T.note, 4000);
     emit();
@@ -562,8 +599,8 @@
         case "skipToNext": return onNext();
         case "skipToPrevious": return onPrev();
         case "skipTo": return onSkipTo(args[0]);
-        case "seekTo": return onSeek(Number(args[0]));
-        case "seekBy": return onSeek((L ? L.pos : 0) + Number(args[0]));
+        case "seekTo": return isFile(T.room.now) ? done() : onSeek(Number(args[0])); // Spotify's bar shows its own song, not the file
+        case "seekBy": return isFile(T.room.now) ? fileSeek(expected(T.room) + Number(args[0])) : onSeek((L ? L.pos : 0) + Number(args[0]));
       }
     } catch (e) { warn(n, e); }
     return call(n, ...args);
@@ -594,6 +631,14 @@
       const res = call("resume");
       if (canControl()) setTimeout(adoptLocal, 500);
       return res || done();
+    }
+    if (isFile(r.now)) {
+      if (blocked) { unblock(); return done(); }
+      // Spotify's own button shows play while a file plays: it's play and pause for the file.
+      if (!r.play.paused) return onPause();
+      if (!canControl()) return deny();
+      command({ type: "resume" });
+      return done();
     }
     if (!canControl()) return deny();
     if (r.play.paused) { call("resume"); command({ type: "resume" }); } else sync(true);
@@ -773,9 +818,13 @@
     clearTimeout(endTimer);
     if (!steering() || !clockReady) return;
     if (!patched) engage();
+    fileSync();
     const L = local();
+    const fileOn = isFile(T.room.now);
+    if (!fileOn) stopFile();
+    if (L && L.ad) { stopFile(); setSync("ad"); return; } // ads play out, the file waits
+    if (fileOn) { setSync(enforceFile(T.room, L)); return; }
     if (!L) return;
-    if (L.ad) { setSync("ad"); return; }
     if (adopt) {
       if (Date.now() < adopt.until) { follow(L); setSync("loading"); return; }
       adopt = null;
@@ -874,6 +923,423 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Your own files                                                      */
+  /* ------------------------------------------------------------------ */
+  // Add an audio file from your PC and it plays for the whole lobby. It
+  // stays on your PC: whoever needs it asks for it and gets it from you, in
+  // pieces, through the lobby server, which passes them on and keeps nothing.
+  // The others keep it in memory only, while it's on or coming up. A file
+  // that comes on waits until everyone has loaded it, then starts for all
+  // at the same moment. Spotify itself is paused meanwhile.
+
+  const isFile = (t) => !!t && FILE.test(t.uri || "");
+  const fidOf = (t) => { const m = FILE.exec((t && t.uri) || ""); return m ? m[1] : ""; };
+  const mine = new Map();    // fid -> File: what you added (it stays on your PC)
+  const have = new Map();    // fid -> object URL: ready to play here
+  const loading = new Map(); // fid -> a download: { by, size, of, type, parts, got, bytes, at, acked, asked, drawn }
+  const missing = new Map(); // fid -> { why: "gone" | "away", at }: couldn't be had
+  const sends = [];          // { fid, file, of, next, to: Map(member -> { acked, at }) }
+  const asks = new Map();    // fid -> { to: Set, timer }: asks a moment apart get the same pieces
+  const recent = [];         // files that were on lately (for "previous")
+  let audio = null, readyFor = null, blocked = false, pumping = false, pumpAgain = false, pumpTimer = 0, volTimer = 0, sendPause = 0, tokens = BURST, tokensAt = 0;
+
+  function newFid() {
+    const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const a = new Uint8Array(16);
+    crypto.getRandomValues(a);
+    return Array.from(a, (b) => abc[b % abc.length]).join("");
+  }
+
+  // A piece: two bytes with the length of a small JSON header, the header,
+  // then the bytes (the lobby server checks the header and passes it on).
+  function makePiece(head, body) {
+    const h = new TextEncoder().encode(JSON.stringify(head));
+    const out = new Uint8Array(2 + h.length + body.length);
+    out[0] = h.length >> 8;
+    out[1] = h.length & 255;
+    out.set(h, 2);
+    out.set(body, 2 + h.length);
+    return out;
+  }
+  function readPiece(buf) {
+    const b = new Uint8Array(buf);
+    if (b.length < 2) return null;
+    const n = (b[0] << 8) | b[1];
+    if (n < 2 || 2 + n > b.length) return null;
+    try { return { head: JSON.parse(new TextDecoder().decode(b.subarray(2, 2 + n))), body: b.subarray(2 + n) }; } catch (_) { return null; }
+  }
+
+  // Title and artist: from the file's tags (MP3, FLAC), else from its name
+  // ("Artist - Title.mp3").
+  function fromName(name) {
+    const base = String(name || "").replace(/\.[^.]+$/, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+    const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(base);
+    return m ? { artist: m[1], title: m[2] } : { artist: "", title: base };
+  }
+  function tagText(b) {
+    if (!b.length) return "";
+    const enc = b[0], data = b.subarray(1);
+    const label = enc === 0 ? "latin1" : enc === 2 ? "utf-16be" : enc === 1 ? (data[0] === 0xfe && data[1] === 0xff ? "utf-16be" : "utf-16le") : "utf-8";
+    try { return new TextDecoder(label).decode(data).replace(/^\ufeff/, "").split("\0").map((x) => x.trim()).filter(Boolean).join(", "); } catch (_) { return ""; }
+  }
+  function vorbisTags(b, out) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    let i = 4 + dv.getUint32(0, true);
+    const n = dv.getUint32(i, true);
+    i += 4;
+    for (let k = 0; k < n && i + 4 <= b.length; k++) {
+      const len = dv.getUint32(i, true);
+      const line = new TextDecoder().decode(b.subarray(i + 4, i + 4 + len));
+      i += 4 + len;
+      const eq = line.indexOf("=");
+      const key = line.slice(0, eq).toUpperCase(), val = line.slice(eq + 1).trim();
+      if (eq > 0 && key === "TITLE" && !out.title) out.title = val;
+      if (eq > 0 && key === "ARTIST" && !out.artist) out.artist = val;
+    }
+  }
+  async function readTags(file) {
+    const out = { title: "", artist: "" };
+    try {
+      const head = new Uint8Array(await file.slice(0, 10).arrayBuffer());
+      const ascii = (b, a, n) => String.fromCharCode(...b.subarray(a, a + n));
+      const u32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+      const safe = (b, i) => ((b[i] & 127) << 21) | ((b[i + 1] & 127) << 14) | ((b[i + 2] & 127) << 7) | (b[i + 3] & 127);
+      if (ascii(head, 0, 3) === "ID3" && (head[3] === 3 || head[3] === 4)) {
+        const v4 = head[3] === 4;
+        const tag = new Uint8Array(await file.slice(10, 10 + Math.min(safe(head, 6), 512 * 1024)).arrayBuffer());
+        let i = head[5] & 0x40 ? (v4 ? safe(tag, 0) : u32(tag, 0) + 4) : 0; // skip an extended header
+        while (i + 10 <= tag.length && !(out.title && out.artist)) {
+          const id = ascii(tag, i, 4);
+          if (!/^[A-Z0-9]{4}$/.test(id)) break;
+          const size = v4 ? safe(tag, i + 4) : u32(tag, i + 4);
+          const body = tag.subarray(i + 10, i + 10 + size);
+          if (id === "TIT2" && !out.title) out.title = tagText(body);
+          if (id === "TPE1" && !out.artist) out.artist = tagText(body);
+          i += 10 + size;
+        }
+      } else if (ascii(head, 0, 4) === "fLaC") {
+        const b = new Uint8Array(await file.slice(4, 4 + 512 * 1024).arrayBuffer());
+        for (let i = 0; i + 4 <= b.length;) {
+          const last = b[i] & 128, type = b[i] & 127, size = (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+          if (type === 4) { vorbisTags(b.subarray(i + 4, i + 4 + size), out); break; }
+          if (last) break;
+          i += 4 + size;
+        }
+      }
+    } catch (_) {} // no tags then: the file name it is
+    return out;
+  }
+
+  // Can Spotify play it here, and how long is it (ms, 0 if not)?
+  function probe(url) {
+    return new Promise((resolve) => {
+      const a = new Audio();
+      let over = false;
+      const finish = (ms) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        a.removeAttribute("src");
+        try { a.load(); } catch (_) {}
+        resolve(ms);
+      };
+      const timer = setTimeout(() => finish(0), 10000);
+      a.preload = "metadata";
+      a.onloadedmetadata = () => finish(Number.isFinite(a.duration) ? a.duration * 1000 : 0);
+      a.onerror = () => finish(0);
+      a.src = url;
+    });
+  }
+
+  async function addFiles(list) {
+    if (!steering()) return;
+    if (!T.files) { toast("This lobby can't play files yet"); return; }
+    const files = Array.from(list || []).filter((f) => f && (/^audio\//i.test(f.type || "") || AUDIO_EXT.test(f.name || "")));
+    if (!files.length) { toast("That's not an audio file. MP3, M4A, OGG, WAV and FLAC work.", 3500); return; }
+    if (files.length > 1) toast("Adding " + Math.min(files.length, 20) + " files …", 1500);
+    const tracks = [];
+    for (const f of files.slice(0, 20)) {
+      if (f.size > FILE_MAX) { toast("“" + f.name + "” is too big: 40 MB at most", 3500); continue; }
+      const url = URL.createObjectURL(f);
+      const ms = await probe(url);
+      if (!(ms >= 1000)) { URL.revokeObjectURL(url); toast("“" + f.name + "” can't be played here", 3500); continue; }
+      const tags = await readTags(f), named = fromName(f.name);
+      const fid = newFid();
+      mine.set(fid, f);
+      have.set(fid, url);
+      tracks.push({
+        uri: "moggtify:file:" + fid,
+        name: (tags.title || named.title || "Audio file").slice(0, 120),
+        artists: (tags.artist || named.artist || "").slice(0, 120),
+        image: "",
+        duration: Math.round(ms),
+        size: f.size,
+      });
+    }
+    if (!tracks.length || !steering()) return;
+    sendAdd(tracks, null, tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files");
+  }
+
+  let picker = null;
+  function pickFiles() {
+    if (!picker) {
+      picker = el("input", { type: "file", accept: AUDIO_TYPES, multiple: true, tabindex: "-1", "aria-hidden": "true", style: { display: "none" } });
+      picker.addEventListener("change", () => { const list = Array.from(picker.files || []); picker.value = ""; addFiles(list); });
+      document.body.appendChild(picker);
+    }
+    picker.click();
+  }
+
+  // After a restart your queued files are no longer at hand: they leave the
+  // queue. One that's on plays out for whoever has it already.
+  function dropStale() {
+    const r = T.room;
+    if (!r || !T.files) return;
+    for (const t of r.queue) if (t.by === T.you && isFile(t) && !mine.has(fidOf(t))) send({ type: "remove", qid: t.qid });
+  }
+
+  function resetTransfers() {
+    for (const a of asks.values()) clearTimeout(a.timer);
+    asks.clear();
+    sends.length = 0;
+    loading.clear();
+    clearTimeout(pumpTimer);
+    readyFor = null;
+  }
+
+  /* ---- sending your files ---- */
+
+  // Someone wants one of your files. Everyone who asks within a moment gets
+  // the same pieces, so the file goes out once.
+  function onGet(m) {
+    const fid = String(m.fid || ""), to = String(m.from || "");
+    if (!to) return;
+    if (!mine.has(fid)) { send({ type: "nofile", fid, to }); return; }
+    const at = Math.max(0, Math.floor(Number(m.at) || 0));
+    if (at) { startSend(fid, [to], at); return; }
+    let a = asks.get(fid);
+    if (!a) {
+      a = { to: new Set(), timer: setTimeout(() => { asks.delete(fid); startSend(fid, Array.from(a.to), 0); }, 250) };
+      asks.set(fid, a);
+    }
+    a.to.add(to);
+  }
+  function startSend(fid, to, at) {
+    const file = mine.get(fid);
+    if (!file || !to.length) return;
+    for (const s of sends) if (s.fid === fid) for (const id of to) s.to.delete(id); // asked again: a fresh start
+    const of = Math.max(1, Math.ceil(file.size / PIECE)), first = Math.min(at, of - 1), now = Date.now();
+    sends.push({ fid, file, of, next: first, to: new Map(to.map((id) => [id, { acked: first - 1, at: now }])) });
+    pump();
+  }
+  function onGot(m) {
+    const seq = Number(m.seq), now = Date.now();
+    for (const s of sends) {
+      const t = s.fid === m.fid ? s.to.get(m.from) : null;
+      if (t && Number.isFinite(seq)) { t.acked = Math.max(t.acked, seq); t.at = now; }
+    }
+    pump();
+  }
+  // Sends pieces while there's room: at most WINDOW past what the slowest
+  // listener of a send has confirmed, and only as fast as the line takes them.
+  async function pump() {
+    if (pumping) { pumpAgain = true; return; }
+    pumping = true;
+    clearTimeout(pumpTimer);
+    try {
+      for (let more = true; more || pumpAgain;) {
+        more = pumpAgain = false;
+        const now = Date.now();
+        for (const s of sends.slice()) {
+          for (const [id, t] of s.to) if (now - t.at > 20000) s.to.delete(id); // stopped answering
+          const low = s.to.size ? Math.min(...Array.from(s.to.values(), (t) => t.acked)) : Infinity;
+          if (low >= s.of - 1) { sends.splice(sends.indexOf(s), 1); continue; } // everyone has it (or nobody's left)
+          if (s.next >= s.of || s.next - low > WINDOW) continue;
+          const sock = ws;
+          if (!sock || sock.readyState !== 1 || now < sendPause) { pumpTimer = setTimeout(pump, 300); return; }
+          if (sock.bufferedAmount > 2 * WINDOW * PIECE) { pumpTimer = setTimeout(pump, 40); return; }
+          tokens = Math.min(BURST, tokens + (now - tokensAt) * RATE / 1000);
+          tokensAt = now;
+          if (tokens < PIECE) { pumpTimer = setTimeout(pump, Math.ceil((PIECE - tokens) * 1000 / RATE)); return; }
+          const at = s.next * PIECE;
+          let body;
+          try { body = new Uint8Array(await s.file.slice(at, Math.min(s.file.size, at + PIECE)).arrayBuffer()); } catch (e) { unreadable(s, e); continue; }
+          if (ws !== sock || !s.to.size || !sends.includes(s)) continue;
+          sock.send(makePiece({ fid: s.fid, to: Array.from(s.to.keys()), seq: s.next, of: s.of, size: s.file.size, type: s.file.type || "" }, body));
+          tokens -= body.length;
+          s.next++;
+          more = true;
+        }
+      }
+    } finally { pumping = false; }
+  }
+  // Moved or deleted on your PC: nobody can get it now.
+  function unreadable(s, e) {
+    warn("file", e);
+    if (sends.includes(s)) sends.splice(sends.indexOf(s), 1);
+    for (const id of s.to.keys()) send({ type: "nofile", fid: s.fid, to: id });
+    if (mine.delete(s.fid)) toast("Couldn't read “" + s.file.name + "” any more. Was it moved?", 4000);
+  }
+
+  /* ---- getting the others' files ---- */
+
+  // What to load: the files that are on or come up next (three at most);
+  // what to forget: files that aren't on, coming up or just played any more.
+  function fileSync() {
+    const r = T.room;
+    if (!r || !T.files) return;
+    const now = Date.now();
+    const files = [r.now, ...r.queue].filter(isFile);
+    for (const t of files.slice(0, 3)) {
+      const fid = fidOf(t);
+      if (t.by === T.you || have.has(fid) || loading.has(fid)) continue;
+      const miss = missing.get(fid);
+      if (miss && (miss.why === "gone" || now - miss.at < 5000)) continue;
+      const owner = r.members.find((x) => x.id === t.by);
+      if (!owner || !owner.online) continue; // back when they are
+      missing.delete(fid);
+      loading.set(fid, { by: t.by, size: Number(t.size) || 0, of: 0, type: "", parts: [], got: 0, bytes: 0, at: now, acked: now, asked: now, drawn: 0 });
+      send({ type: "get", fid });
+    }
+    for (const [fid, d] of loading) {
+      if (now - d.at > 20000) { loading.delete(fid); continue; } // stuck: asked for again next time
+      if (d.got && now - d.at > 2000 && now - d.acked > 2000) { d.acked = now; send({ type: "got", fid, seq: d.got - 1 }); } // in case a confirmation got lost
+      if (now - d.at > 4000 && now - d.asked > 4000) { d.asked = now; send({ type: "get", fid, at: d.got }); } // …or the request, or a piece: ask again from there
+    }
+    const keep = new Set(files.map(fidOf).concat(recent));
+    for (const [fid, url] of have) {
+      if (keep.has(fid) || mine.has(fid)) continue;
+      if (audio && audio.dataset.fid === fid) dropAudio();
+      URL.revokeObjectURL(url);
+      have.delete(fid);
+    }
+    for (const fid of loading.keys()) if (!keep.has(fid)) loading.delete(fid);
+  }
+  function onPiece(buf) {
+    const p = readPiece(buf);
+    const h = p && p.head;
+    const d = h && loading.get(h.fid);
+    if (!d) return;
+    const now = Date.now();
+    if (!d.of) { d.of = Math.max(1, Number(h.of) || 1); d.size = Number(h.size) || d.size; d.type = String(h.type || ""); }
+    if (h.seq !== d.got) {
+      // A piece went missing on the way: ask again from there.
+      if (h.seq > d.got && now - d.asked > 3000) { d.asked = now; send({ type: "get", fid: h.fid, at: d.got }); }
+      return;
+    }
+    d.parts.push(p.body);
+    d.got++;
+    d.bytes += p.body.length;
+    d.at = now;
+    if (d.got % ACK_EVERY === 0 || d.got === d.of) { d.acked = now; send({ type: "got", fid: h.fid, seq: d.got - 1 }); }
+    if (d.got < d.of) { if (now - d.drawn > 300) { d.drawn = now; emit("sync"); } return; }
+    loading.delete(h.fid);
+    have.set(h.fid, URL.createObjectURL(new Blob(d.parts, { type: d.type || "audio/mpeg" })));
+    sync();
+    emit();
+  }
+  function onNoFile(m) {
+    const fid = String(m.fid || "");
+    loading.delete(fid);
+    missing.set(fid, { why: m.away ? "away" : "gone", at: Date.now() });
+    if (T.room && fidOf(T.room.now) === fid) sync();
+    emit();
+  }
+
+  /* ---- playing a file ---- */
+
+  function player() {
+    if (audio) return audio;
+    audio = new Audio();
+    audio.preload = "auto";
+    audio.addEventListener("canplay", () => { if (steering()) sync(); });
+    audio.addEventListener("error", () => {
+      const fid = audio.dataset.fid;
+      if (!fid || !audio.getAttribute("src")) return;
+      warn("can't play the file", audio.error && audio.error.code);
+      missing.set(fid, { why: "broken", at: Date.now() }); // this Spotify can't play that kind of file
+      dropAudio();
+      if (steering()) sync();
+    });
+    return audio;
+  }
+  function stopFile() {
+    clearInterval(volTimer);
+    volTimer = 0;
+    if (audio && !audio.paused) audio.pause();
+  }
+  function dropAudio() {
+    stopFile();
+    if (!audio) return;
+    audio.removeAttribute("src");
+    delete audio.dataset.fid;
+    try { audio.load(); } catch (_) {}
+  }
+  // Spotify's volume, for the file too (squared: closer to how loud it sounds).
+  function volume() {
+    const S = spice();
+    let v = NaN;
+    try { v = Number(S.Player.getVolume()); } catch (_) {}
+    if (!(v >= 0 && v <= 1)) { try { v = Number(S.Platform.PlaybackAPI._volume); } catch (_) {} }
+    return v >= 0 && v <= 1 ? v * v : 1;
+  }
+  // The browser wants a click before it plays sound: this is it.
+  function unblock() {
+    const a = audio;
+    if (!a) { blocked = false; return; }
+    const p = a.play();
+    if (p && p.then) p.then(() => { blocked = false; sync(); }, () => {});
+  }
+  function fileSeek(ms) {
+    if (!canControl()) return deny();
+    if (Number.isFinite(ms)) command({ type: "seek", pos: Math.max(0, Math.round(ms)) });
+    return done();
+  }
+
+  function enforceFile(r, L) {
+    const now = r.now, fid = fidOf(now);
+    if (lastQid !== now.qid) { lastQid = now.qid; pending = null; settle = null; blocked = false; }
+    if (L && !L.paused) call("pause"); // Spotify keeps quiet while a file plays
+    const url = missing.has(fid) && missing.get(fid).why === "broken" ? "" : have.get(fid);
+    const a = url ? player() : null;
+    if (a && a.dataset.fid !== fid) { a.dataset.fid = fid; a.src = url; a.playbackRate = 1; }
+    // Loaded: tell the lobby, it may be waiting for us.
+    if (a && a.readyState >= 2 && r.wait && r.wait.qid === now.qid && readyFor !== now.qid && !(r.wait.ready || []).includes(T.you)) {
+      readyFor = now.qid;
+      send({ type: "ready", qid: now.qid });
+    }
+    if (hold) { stopFile(); return "hold"; }
+    if (!a) {
+      stopFile();
+      const owner = r.members.find((m) => m.id === now.by);
+      return missing.has(fid) || !owner || owner.id === T.you || (!owner.online && !loading.has(fid)) ? "unavailable" : "file";
+    }
+    if (a.readyState < 2 || a.seeking) return "loading";
+    a.volume = volume();
+    const exp = expected(r) / 1000, end = (now.duration || a.duration * 1000 || 0) / 1000;
+    if (r.play.paused) {
+      stopFile();
+      if (Math.abs(a.currentTime - exp) > 0.25) a.currentTime = exp;
+      return r.wait && r.wait.qid === now.qid ? "waiting" : "ok";
+    }
+    if (end && exp >= end - 0.1) { stopFile(); return "ok"; }
+    if (blocked) return "blocked";
+    if (!volTimer) volTimer = setInterval(() => { if (audio && !audio.paused) audio.volume = volume(); }, 300);
+    if (a.paused) {
+      a.currentTime = exp;
+      a.playbackRate = 1;
+      const p = a.play();
+      if (p && p.catch) p.catch((e) => { if (e && e.name === "NotAllowedError") { blocked = true; setSync("blocked"); } });
+      return "loading";
+    }
+    // In step: far off, jump; a little off, run a touch faster or slower.
+    const drift = a.currentTime - exp;
+    if (Math.abs(drift) > 0.3) { a.currentTime = exp + 0.03; a.playbackRate = 1; return "loading"; }
+    a.playbackRate = Math.abs(drift) > 0.04 ? (drift > 0 ? 0.97 : 1.03) : 1;
+    return "ok";
+  }
+
+  /* ------------------------------------------------------------------ */
   /* The Together tab                                                    */
   /* ------------------------------------------------------------------ */
 
@@ -890,6 +1356,8 @@
     note: SVG('<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>'),
     list: SVG('<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5"/><path d="M17.5 19V9.5l3-1"/><circle cx="15.5" cy="19" r="2"/>'),
     chev: SVG('<path d="M9 6l6 6-6 6"/>'),
+    file: SVG('<path d="M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8.5z"/><path d="M13.5 3.5v5h5"/><path d="M11.2 17.2v-5.4l3.3-.9"/><circle cx="9.7" cy="17.2" r="1.6"/>'),
+    plus: SVG('<path d="M12 5.5v13M5.5 12h13"/>'),
     x: M.icons.close,
     copy: M.icons.copy,
   };
@@ -899,7 +1367,7 @@
     resume: () => steering() && onResume(),
     next: () => steering() && onNext(),
     prev: () => steering() && onPrev(),
-    seek: (ms) => steering() && onSeek(ms),
+    seek: (ms) => steering() && (isFile(T.room.now) ? fileSeek(ms) : onSeek(ms)),
   };
 
   const SYNC_TEXT = {
@@ -908,12 +1376,30 @@
     ad: "Ad playing",
     hold: "Paused for you",
     unavailable: "Not available for you",
+    waiting: "Waiting for everyone …",
+    blocked: "Click play to listen",
   };
   const SYNC_TIP = {
     ad: "Free listeners still get Spotify's ads. You catch up right after.",
     hold: "The lobby goes on. Press play to catch up.",
     unavailable: "This song can't be played in your Spotify. You're back with the next one.",
+    file: "The file comes from the listener who added it.",
+    waiting: "The file starts for everyone once all have loaded it.",
   };
+  function syncText(s) {
+    if (s !== "file") return SYNC_TEXT[s] || "";
+    const t = T.room && T.room.now, d = t && loading.get(fidOf(t)), size = (d && d.size) || (t && t.size) || 0;
+    return "Getting the file …" + (d && d.bytes && size ? " " + Math.min(99, Math.floor((d.bytes / size) * 100)) + "%" : "");
+  }
+  function syncTip(s) {
+    const t = T.room && T.room.now;
+    if (s === "unavailable" && isFile(t)) {
+      const miss = missing.get(fidOf(t));
+      if (miss && miss.why === "broken") return "Your Spotify can't play this kind of file.";
+      return t.by === T.you ? "Spotify restarted since you added it: add the file again to hear it." : "The listener who added this file is away or left the lobby.";
+    }
+    return SYNC_TIP[s] || "";
+  }
 
   const iconBtn = (icon, label, onclick, extra) => el("button", Object.assign({ type: "button", class: "mogg-tg-ic", "aria-label": label, title: label, html: icon, onclick }, extra || {}));
   function cover(url, cls, icon) {
@@ -990,12 +1476,13 @@
         el("span", { class: "mogg-tg-cover none", html: IC.note }),
         el("div", { class: "mogg-tg-now-txt" },
           el("b", null, "Nothing playing yet"),
-          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + ".")));
+          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + "." + (T.files ? " Or play an audio file from your PC." : ""))));
     }
     const can = canControl();
     const by = who(r, t.by);
     const grp = t.g != null && r.groups ? r.groups[t.g] : null;
-    const paused = r.play.paused || hold;
+    const paused = r.play.paused || hold || blocked;
+    const file = isFile(t);
     const bar = el("div", {
       class: "mogg-tg-bar", role: "slider", "aria-label": "Song position", "aria-valuemin": "0", "aria-valuemax": String(Math.round((t.duration || 0) / 1000)),
       "aria-disabled": can ? null : "true",
@@ -1006,25 +1493,26 @@
       },
     }, el("i"));
     return el("section", { class: "mogg-tg-now" },
-      cover(t.image, "mogg-tg-cover"),
+      cover(t.image, "mogg-tg-cover", file ? IC.file : null),
       el("div", { class: "mogg-tg-now-txt" },
         el("b", { title: t.name }, t.name),
-        el("p", null, t.artists || ""),
+        el("p", null, t.artists || (file ? "Audio file" : "")),
         el("div", { class: "mogg-tg-prog" }, el("span", { class: "mogg-tg-t0" }, fmtTime(expected(r))), bar, el("span", { class: "mogg-tg-t1" }, t.duration ? fmtTime(t.duration) : "")),
         el("div", { class: "mogg-tg-ctl" },
           iconBtn(IC.prev, "Previous", control.prev, { disabled: !can }),
           iconBtn(paused ? IC.play : IC.pause, paused ? "Play" : "Pause", paused ? control.resume : control.pause, { class: "mogg-tg-ic main" }),
           iconBtn(IC.next, "Next", control.next, { disabled: !can }),
           el("span", { class: "mogg-tg-sync" }),
-          grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
+          file ? el("span", { class: "mogg-tg-by" }, t.by === T.you ? "Your file" : by ? "A file from " + by : "A file")
+            : grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
             : by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null)));
   }
 
   function trackRow(r, t, i, acts) {
     return el("li", { class: "mogg-tg-row" },
       el("span", { class: "mogg-tg-n" }, String(i + 1)),
-      cover(t.image, "mogg-tg-thumb"),
-      el("div", { class: "mogg-tg-row-txt" }, el("b", { title: t.name }, t.name), el("span", null, t.artists || "")),
+      cover(t.image, "mogg-tg-thumb", isFile(t) ? IC.file : null),
+      el("div", { class: "mogg-tg-row-txt" }, el("b", { title: t.name }, t.name), el("span", null, t.artists || (isFile(t) ? "Audio file" : ""))),
       el("span", { class: "mogg-tg-who" }, who(r, t.by)),
       acts ? el("div", { class: "mogg-tg-acts" }, acts) : el("span"));
   }
@@ -1073,10 +1561,12 @@
     return el("section", { class: "mogg-tg-sec" },
       el("div", { class: "mogg-tg-sec-h" },
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
-        host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null),
+        el("div", { class: "mogg-tg-sec-acts" },
+          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio file from your PC for everyone. It goes to the others through the lobby server and isn't stored anywhere. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
+          host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
-        : el("p", { class: "mogg-tg-empty" }, "The queue is empty. Right-click a song, album or playlist in Spotify and choose " + addWord() + "."),
+        : el("p", { class: "mogg-tg-empty" }, "The queue is empty. Right-click a song, album or playlist in Spotify and choose " + addWord() + (T.files ? ", or add a file from your PC." : ".")),
       c && c.tracks && c.tracks.length ? el("div", { class: "mogg-tg-ctx" },
         el("div", { class: "mogg-tg-ctx-h" }, "Then from ", el("b", null, c.name), " · " + c.total + (c.total === 1 ? " song" : " songs")),
         el("ol", { class: "mogg-tg-list dim" }, c.tracks.slice(0, 5).map((t, i) => trackRow(r, t, r.queue.length + i, null))),
@@ -1122,6 +1612,21 @@
 
   function renderTab() {
     const root = el("div", { class: "mogg-tg-root" });
+    // Audio files dropped on the tab play for the lobby.
+    const carriesFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    root.addEventListener("dragover", (e) => {
+      if (!carriesFiles(e) || !T.files || T.status !== "live") return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      root.classList.add("drop");
+    });
+    root.addEventListener("dragleave", (e) => { if (!root.contains(e.relatedTarget)) root.classList.remove("drop"); });
+    root.addEventListener("drop", (e) => {
+      root.classList.remove("drop");
+      if (!carriesFiles(e) || !T.files || T.status !== "live") return;
+      e.preventDefault();
+      addFiles(e.dataTransfer.files);
+    });
     const input = el("input", {
       class: "mogg-input", type: "text", maxlength: "7", placeholder: "ABC-123", spellcheck: "false", autocomplete: "off", "aria-label": "Lobby code",
       oninput: () => {
@@ -1143,8 +1648,8 @@
       if (!chip) return;
       const s = hold ? "hold" : T.sync;
       chip.className = "mogg-tg-sync " + s;
-      chip.textContent = SYNC_TEXT[s] || "";
-      chip.title = SYNC_TIP[s] || "";
+      chip.textContent = syncText(s);
+      chip.title = syncTip(s);
     };
     const draw = (kind) => {
       if (kind === "sync") { syncChip(); return; }
@@ -1231,7 +1736,7 @@
 .mogg-tg-ic.ask{width:auto;padding:0 10px;border-radius:99px;font-size:12px;font-weight:700;color:#fff;background:rgba(226,33,52,.85)}
 .mogg-tg-sync{display:inline-flex;align-items:center;gap:7px;margin-left:10px;min-width:0;font-size:12px;font-weight:600;color:var(--mh-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mogg-tg-sync.ok::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--mh-accent);box-shadow:0 0 0 3px rgba(var(--mh-accent-rgb),.2)}
-.mogg-tg-sync.ad,.mogg-tg-sync.unavailable{color:#f5a623}
+.mogg-tg-sync.ad,.mogg-tg-sync.unavailable,.mogg-tg-sync.blocked{color:#f5a623}
 .mogg-tg-by{margin-left:auto;padding-left:10px;font-size:12px;color:var(--mh-sub);white-space:nowrap}
 
 .mogg-tg-sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}
@@ -1239,6 +1744,10 @@
 .mogg-tg-sec-h h3 span{margin-left:8px;font-size:12px;font-weight:700;color:var(--mh-sub)}
 .mogg-tg-text{all:unset;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--mh-sub)}
 .mogg-tg-text:hover{color:var(--mh-text);text-decoration:underline}
+.mogg-tg-text .i{display:inline-grid;vertical-align:-3px;margin-right:5px}
+.mogg-tg-text .i svg{width:15px;height:15px}
+.mogg-tg-sec-acts{display:flex;align-items:center;gap:16px}
+.mogg-tg-root.drop .mogg-tg{outline:2px dashed var(--mh-accent);outline-offset:8px;border-radius:14px}
 .mogg-tg-text.ask,.mogg-tg-text.ask:hover{padding:4px 10px;border-radius:99px;color:#fff;background:rgba(226,33,52,.85);text-decoration:none}
 .mogg-tg-list{list-style:none;margin:0;padding:0}
 .mogg-tg-row{display:grid;grid-template-columns:22px 40px minmax(0,1fr) auto 64px;align-items:center;gap:12px;padding:6px 8px;border-radius:8px}

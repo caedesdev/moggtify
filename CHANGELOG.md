@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.8.0
+
+- Listen together: play audio files from your PC for everyone in the lobby. Click **Add a file** under *Up next*, or drop MP3, M4A, OGG, WAV or FLAC files (up to 40 MB each) on the Together tab. Title and artist come from the file's tags or name.
+- Everyone hears your file at the same second once they've loaded it. It goes to the others through the lobby server and isn't stored anywhere, so stay in the lobby until it has played: when you leave, your files leave with you.
+- The Marketplace no longer has its own icon in Spotify's top bar. It's in the Moggtify Hub, in the Marketplace tab.
+
 ## 1.7.0
 
 - New: Moggtify Web, for Spotify's web player in Chrome, Edge and Firefox, and on Android in Firefox. Designs, the Studio, extras, configs and Listen together come along. Install a userscript manager (Tampermonkey or Violentmonkey) and then moggtify.user.js from the release page; the README shows how.

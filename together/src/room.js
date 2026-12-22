@@ -4,9 +4,11 @@
 // tick(), so the rules live in one place. Nothing in here talks to
 // Cloudflare, which keeps it testable with plain Node (see test/).
 //
-// No audio ever passes through here: every listener plays the song in their
+// Spotify songs never pass through here: every listener plays them in their
 // own Spotify. The lobby only shares which song is on, where it is, whether
-// it's paused, and what comes next.
+// it's paused, and what comes next. Listeners can also play their own audio
+// files for the lobby: those are passed on from the listener who has the file
+// to the others piece by piece (see worker.js) and never stored here.
 
 export const LIMITS = {
   members: 20,
@@ -20,7 +22,12 @@ export const LIMITS = {
   idleMs: 24 * 3_600_000, // a lobby nobody touches goes away after this
   maxDuration: 3 * 3_600_000,
   banned: 50,
+  fileBytes: 40 * 1024 * 1024, // one audio file
+  waitMs: 15_000,        // a file waits this long at most for everyone to load it
 };
+
+// Version 2 listeners can play files.
+export const PROTOCOL = 2;
 
 export const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 export const CODE_LEN = 6;
@@ -57,19 +64,42 @@ export function cleanImage(v) {
 
 const TRACK_URI = /^spotify:track:[A-Za-z0-9]{22}$/;
 const CONTEXT_URI = /^spotify:[A-Za-z0-9:._-]{1,120}$/;
+// A listener's own audio file: "moggtify:file:" and a random id.
+const FILE_URI = /^moggtify:file:([A-Za-z0-9]{12,32})$/;
 
 export const isTrackUri = (v) => typeof v === "string" && TRACK_URI.test(v);
+export const isFileUri = (v) => typeof v === "string" && FILE_URI.test(v);
+export const fileIdOf = (uri) => (isFileUri(uri) ? FILE_URI.exec(uri)[1] : "");
 
-export function cleanTrack(t) {
-  if (!t || typeof t !== "object" || !isTrackUri(t.uri)) return null;
+// A Spotify song, or (where files are allowed) a listener's audio file.
+export function cleanTrack(t, files = false) {
+  if (!t || typeof t !== "object") return null;
+  const file = files && isFileUri(t.uri);
+  if (!file && !isTrackUri(t.uri)) return null;
   const d = Number(t.duration);
-  return {
+  const out = {
     uri: t.uri,
-    name: cleanText(t.name, LIMITS.text) || "Unknown song",
+    name: cleanText(t.name, LIMITS.text) || (file ? "Audio file" : "Unknown song"),
     artists: cleanText(t.artists, LIMITS.text),
-    image: cleanImage(t.image),
+    image: file ? "" : cleanImage(t.image),
     duration: Number.isFinite(d) && d >= 1000 && d < LIMITS.maxDuration ? Math.round(d) : 0,
   };
+  if (file) {
+    const size = Number(t.size);
+    if (!(Number.isInteger(size) && size > 0 && size <= LIMITS.fileBytes)) return null;
+    out.size = size;
+  }
+  return out;
+}
+const cleanAny = (t) => cleanTrack(t, true);
+
+// Who has the file with this id: the listener who added it (while it's on,
+// queued or in the history), or "".
+export function fileOwner(room, fid) {
+  if (typeof fid !== "string" || !fid) return "";
+  const uri = "moggtify:file:" + fid;
+  const t = [room.now, ...room.queue, ...room.history].find((x) => x && x.uri === uri);
+  return t ? t.by || "" : "";
 }
 
 /* ---- the lobby ---- */
@@ -89,6 +119,7 @@ export function createRoom(code, now) {
     settings: { guestsControl: true },
     now: null,          // the song that's on: track + { qid, by }
     play: { paused: true, pos: 0, at: now }, // position = pos (+ time since at, unless paused)
+    wait: null,         // a file that just came on waits for everyone to load it: { qid, until, ready: [ids] }
     queue: [],
     context: null,      // { uri, name, by, tracks: [...] }
     history: [],
@@ -141,7 +172,26 @@ function pushHistory(room, track) {
 function startTrack(room, track, now, { history = true } = {}) {
   if (history) pushHistory(room, room.now);
   room.now = track;
+  room.wait = null;
+  if (track && isFileUri(track.uri)) {
+    // Everyone first loads the file, then it starts for all at once.
+    setPlay(room, now, true, 0);
+    room.wait = { qid: track.qid, until: now + LIMITS.waitMs, ready: [] };
+    checkWait(room, now);
+  } else setPlay(room, now, false, 0);
+}
+
+// A waiting file starts once every listener who can play files is ready, or
+// when the wait is over.
+function checkWait(room, now) {
+  const w = room.wait;
+  if (!w) return false;
+  if (!room.now || room.now.qid !== w.qid) { room.wait = null; return true; }
+  const need = room.members.filter((m) => m.online && (m.v || 1) >= PROTOCOL);
+  if (now < w.until && need.some((m) => !w.ready.includes(m.id))) return false;
+  room.wait = null;
   setPlay(room, now, false, 0);
+  return true;
 }
 
 // The next song: the queue first, then the list the last song came from.
@@ -179,11 +229,18 @@ function pickHost(room) {
   room.host = ((byAge.find((m) => m.online) || byAge[0]) || {}).id || "";
 }
 
-function removeMember(room, id) {
+// Someone leaves for good: their files can't be played any more, so they
+// leave the lobby with them.
+function removeMember(room, id, now) {
   const i = room.members.findIndex((m) => m.id === id);
   if (i < 0) return false;
   room.members.splice(i, 1);
   if (room.host === id) pickHost(room);
+  const theirs = (t) => !!t && t.by === id && isFileUri(t.uri);
+  room.queue = room.queue.filter((t) => !theirs(t));
+  room.history = room.history.filter((t) => !theirs(t));
+  if (theirs(room.now)) { room.now = null; advance(room, now); }
+  checkWait(room, now);
   return true;
 }
 
@@ -202,6 +259,7 @@ export function join(room, hello, now) {
   }
   m.name = cleanText(hello.name, LIMITS.name) || "Listener";
   m.avatar = cleanImage(hello.avatar);
+  m.v = Math.max(1, Math.min(PROTOCOL, Math.floor(Number(hello.v)) || 1));
   m.online = true;
   m.offlineAt = 0;
   if (!room.host || !room.members.some((x) => x.id === room.host)) room.host = m.id;
@@ -216,6 +274,7 @@ export function setOffline(room, id, now) {
   if (!m || !m.online) return false;
   m.online = false;
   m.offlineAt = now;
+  checkWait(room, now); // nobody waits for someone who's gone
   room.seq++;
   return true;
 }
@@ -232,7 +291,7 @@ export function apply(room, memberId, msg, now) {
 
   switch (msg.type) {
     case "add": {
-      const tracks = (Array.isArray(msg.tracks) ? msg.tracks : []).slice(0, LIMITS.add).map(cleanTrack).filter(Boolean);
+      const tracks = (Array.isArray(msg.tracks) ? msg.tracks : []).slice(0, LIMITS.add).map(cleanAny).filter(Boolean);
       if (!tracks.length) return err("no_tracks");
       const space = LIMITS.queue - room.queue.length;
       if (space <= 0) return err("queue_full");
@@ -299,7 +358,7 @@ export function apply(room, memberId, msg, now) {
         if (i < 0) return err("gone");
         [track] = room.queue.splice(i, 1);
       } else {
-        const t = cleanTrack(msg.track);
+        const t = cleanAny(msg.track);
         if (!t) return err("bad_track");
         track = { ...t, qid: room.nextQid++, by: me.id };
       }
@@ -307,12 +366,13 @@ export function apply(room, memberId, msg, now) {
       startTrack(room, track, now);
       // Someone who was already listening when the lobby started: go on from there.
       const from = Number(msg.pos);
-      if (Number.isFinite(from) && from > 0) setPlay(room, now, false, track.duration ? Math.min(from, Math.max(0, track.duration - 1000)) : from);
+      if (Number.isFinite(from) && from > 0 && !room.wait) setPlay(room, now, false, track.duration ? Math.min(from, Math.max(0, track.duration - 1000)) : from);
       out.lists = true;
       break;
     }
     case "pause": {
       if (!control) return err("not_allowed");
+      if (room.wait) { room.wait = null; break; } // stays paused at the start, waits no more
       if (!room.now || room.play.paused) { out.changed = false; break; }
       setPlay(room, now, true, position(room, now));
       break;
@@ -320,7 +380,15 @@ export function apply(room, memberId, msg, now) {
     case "resume": {
       if (!control) return err("not_allowed");
       if (!room.now || !room.play.paused) { out.changed = false; break; }
+      room.wait = null; // don't wait for the others any longer
       setPlay(room, now, false, room.play.pos);
+      break;
+    }
+    case "ready": { // a listener has loaded the file that's waiting
+      const w = room.wait;
+      if (!w || w.qid !== msg.qid || w.ready.includes(me.id)) { out.changed = false; break; }
+      w.ready.push(me.id);
+      checkWait(room, now);
       break;
     }
     case "seek": {
@@ -329,6 +397,7 @@ export function apply(room, memberId, msg, now) {
       const p = Number(msg.pos);
       if (!Number.isFinite(p)) return err("bad_request");
       const d = room.now.duration;
+      room.wait = null;
       setPlay(room, now, room.play.paused, Math.max(0, d ? Math.min(p, d) : p));
       break;
     }
@@ -370,8 +439,9 @@ export function apply(room, memberId, msg, now) {
       if (!target || target.id === me.id) return err("bad_request");
       room.banned.push(target.key);
       if (room.banned.length > LIMITS.banned) room.banned.splice(0, room.banned.length - LIMITS.banned);
-      removeMember(room, target.id);
+      removeMember(room, target.id, now);
       out.kicked = target.id;
+      out.lists = true;
       break;
     }
     case "host": {
@@ -390,8 +460,9 @@ export function apply(room, memberId, msg, now) {
       break;
     }
     case "leave": {
-      removeMember(room, me.id);
+      removeMember(room, me.id, now);
       out.left = me.id;
+      out.lists = true;
       break;
     }
     default:
@@ -409,13 +480,14 @@ export function apply(room, memberId, msg, now) {
 // leave, and an empty or forgotten lobby is done.
 export function tick(room, now) {
   const out = { changed: false, lists: false, dead: false };
+  if (room.wait && checkWait(room, now)) out.changed = true;
   if (room.now && !room.play.paused && room.now.duration && room.play.pos + (now - room.play.at) >= room.now.duration - 50) {
     advance(room, now);
     pruneGroups(room);
     out.changed = out.lists = true;
   }
   for (const m of room.members.slice()) {
-    if (!m.online && now - (m.offlineAt || now) >= LIMITS.graceMs) { removeMember(room, m.id); out.changed = true; }
+    if (!m.online && now - (m.offlineAt || now) >= LIMITS.graceMs) { removeMember(room, m.id, now); out.changed = out.lists = true; }
   }
   if (out.changed) {
     room.seq++;
@@ -429,8 +501,54 @@ export function tick(room, now) {
 export function nextWake(room, now) {
   const t = [room.touched + LIMITS.idleMs];
   if (room.now && !room.play.paused && room.now.duration) t.push(room.play.at + (room.now.duration - room.play.pos) + 150);
+  if (room.wait) t.push(room.wait.until + 20);
   for (const m of room.members) if (!m.online) t.push((m.offlineAt || now) + LIMITS.graceMs + 50);
   return Math.max(now + 50, Math.min(...t));
+}
+
+/* ---- passing files on ---- */
+
+// A piece of a file is one binary WebSocket message: two bytes with the
+// length of a small JSON header, the header, then up to MAX_PIECE bytes of
+// the file. The owner sends { fid, to: [member ids], seq, of, size, type };
+// the others get the same without "to".
+export const MAX_PIECE = 256 * 1024;
+
+export function readPiece(buf) {
+  const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (b.length < 2) return null;
+  const n = (b[0] << 8) | b[1];
+  if (n < 2 || 2 + n > b.length) return null;
+  let head;
+  try { head = JSON.parse(new TextDecoder().decode(b.subarray(2, 2 + n))); } catch (_) { return null; }
+  if (!head || typeof head !== "object" || Array.isArray(head)) return null;
+  return { head, body: b.subarray(2 + n) };
+}
+
+export function makePiece(head, body) {
+  const h = new TextEncoder().encode(JSON.stringify(head));
+  const out = new Uint8Array(2 + h.length + body.length);
+  out[0] = h.length >> 8;
+  out[1] = h.length & 255;
+  out.set(h, 2);
+  out.set(body, 2 + h.length);
+  return out;
+}
+
+// Checks a piece's header: only the file's owner sends its pieces, and only
+// to people in the lobby. Returns who gets it and the header they get.
+export function relayHead(room, from, head) {
+  const fid = typeof head.fid === "string" ? head.fid : "";
+  if (!fid || fileOwner(room, fid) !== from) return null;
+  const int = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : -1);
+  const seq = int(head.seq, 100_000), of = int(head.of, 100_000), size = int(head.size, LIMITS.fileBytes);
+  if (seq < 0 || of < 1 || seq >= of || size < 1) return null;
+  const to = [...new Set(Array.isArray(head.to) ? head.to : [])]
+    .filter((id) => typeof id === "string" && id !== from && room.members.some((m) => m.id === id))
+    .slice(0, LIMITS.members);
+  if (!to.length) return null;
+  const type = typeof head.type === "string" ? head.type.replace(/[^\w.+/;= -]/g, "").slice(0, 80) : "";
+  return { to, head: { fid, seq, of, size, type } };
 }
 
 const CONTEXT_PREVIEW = 25;
@@ -446,6 +564,7 @@ export function publicState(room, lists) {
     settings: { ...room.settings },
     now: room.now,
     play: { ...room.play },
+    wait: room.wait ? { qid: room.wait.qid, until: room.wait.until, ready: room.wait.ready.slice() } : null,
     history: room.history.length,
     lists: !!lists,
   };

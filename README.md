@@ -30,7 +30,7 @@ One click adds the Marketplace, a hand-picked set of extensions and Moggtify's o
 
 | Starter set | What it does | Where to find it |
 |---|---|---|
-| **Marketplace** | Community themes, extensions, snippets and apps, right inside Spotify. | Shop icon in Spotify's top bar |
+| **Marketplace** | Community themes, extensions, snippets and apps, right inside Spotify. | Moggtify icon in the top bar → Marketplace |
 | **Lyrics Plus** | Synced lyrics from Musixmatch, Netease and LRCLIB, with karaoke mode. | Lyrics Plus icon in the top bar |
 | **New Releases** | Everything new from the artists and podcasts you follow, in one feed. | New Releases icon in the top bar |
 | **Full App Display** | Full-screen now playing view with huge album art and a blurred background. | Profile menu → Full App Display, or double-click the cover art |
@@ -50,7 +50,7 @@ Everything else is one click away in the Marketplace.
 1. Download **[Moggtify.exe](https://github.com/caedesdev/moggtify/releases/latest/download/Moggtify.exe)** from the latest release.
 2. Run it. Windows SmartScreen may show *"Windows protected your PC"* because the exe isn't code-signed: click **More info**, then **Run anyway**.
 3. Click **Install**. Moggtify sets everything up, closes Spotify for a moment and starts it again with the mod.
-4. In Spotify, click the new **Moggtify** icon in the top bar, right next to the Marketplace.
+4. In Spotify, click the new **Moggtify** icon in the top bar.
 
 **Requirements:** Windows 10 or 11 · the Spotify desktop app from [spotify.com](https://www.spotify.com/download/windows/) (not the Microsoft Store version), started at least once · the WebView2 Runtime (built into Windows 11; Moggtify offers the download if it's missing). No admin rights needed.
 
@@ -122,13 +122,13 @@ When a newer Moggtify is out, the loader shows it at the top (**Moggtify x.y.z i
 
 ## Moggtify inside Spotify
 
-After Install, Spotify restarts with Moggtify. In the top bar, right next to the Marketplace icon, there's a new **Moggtify** icon. Click it, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> anywhere in Spotify, to open the **Moggtify Hub** as its own page:
+After Install, Spotify restarts with Moggtify. In the top bar, there's a new **Moggtify** icon. Click it, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> anywhere in Spotify, to open the **Moggtify Hub** as its own page:
 
 - **Designs.** 26 of Moggtify's own designs for the whole client, applied instantly and filterable by style: calm palettes, **Glass** (blurred cover art behind translucent panels), **Aurora** (slow drifting lights) and **Neon** (glowing outlines). The Spotify design keeps the original look: it's the default, and the one to pick when you use a theme from the Marketplace.
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
-- **Marketplace.** The full Spicetify Marketplace, right inside Moggtify: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
-- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. See [How does Listen together work?](#faq)
+- **Marketplace.** The full Spicetify Marketplace, right inside Moggtify, so it needs no icon of its own in the top bar: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
+- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Audio files from your PC work too: click **Add a file** or drop them on the tab, and everyone hears them. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
@@ -158,7 +158,7 @@ Not in the Spotify app: it can't be changed. Use Spotify's web player in Firefox
 
 <br>
 
-It sits in Spotify's top bar, right next to the Marketplace icon. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> opens the Hub as well. Still nothing? Open Moggtify and click **Repair**.
+It sits in Spotify's top bar. The Marketplace has no icon of its own there anymore: it's inside Moggtify. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> opens the Hub as well. Still nothing? Open Moggtify and click **Repair**.
 
 </details>
 
@@ -236,10 +236,11 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 
 - **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
+- **Play your own files.** Click **Add a file** under *Up next*, or drop audio files on the tab: MP3, M4A, OGG, WAV or FLAC, up to 40 MB each. They join the queue like songs, with title and artist from the file's tags or name, and everyone hears them at the same second. While a file plays, Spotify pauses; its play, pause and skip buttons work as usual, and you jump around in the file on the Together tab.
 - **The host decides** whether everyone can play, pause and skip, or only the host. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 
-Each person plays the music in their own Spotify; no audio is streamed. A small lobby server keeps only what's playing, the queue and who's in the lobby (Spotify display name and profile picture), and deletes all of it when the lobby ends. Details: [together/README.md](together/README.md).
+Each person plays Spotify's music in their own Spotify; Spotify's audio is never streamed. Only files you add yourself go to the others: piece by piece through the lobby server, which passes them on without storing them. They stay on your PC, so stay in the lobby until they've played; when you leave, your files leave the queue with you. A small lobby server keeps only what's playing, the queue and who's in the lobby (Spotify display name and profile picture), and deletes all of it when the lobby ends. Details: [together/README.md](together/README.md).
 
 </details>
 
@@ -274,8 +275,8 @@ flowchart LR
 2. **The engine** is [Spicetify CLI](https://github.com/spicetify/cli). Moggtify downloads the latest release from GitHub, or updates the one you already have, and runs it in hidden processes, so you never see a terminal.
 3. **The Marketplace** comes from its official GitHub release and is registered as a Spicetify custom app, together with the starter set.
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
-5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon next to the Marketplace. The Hub renders into it.
-6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second.
+5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon in the top bar. The Hub renders into it, Marketplace included, so moggtify.js hides the Marketplace's own top-bar icon.
+6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second. Audio files a listener adds go piece by piece from their Moggtify through the server to the others, who play them from memory.
 7. **The update helper** (`Moggtify.exe --background`) starts when you log in, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused.
 
 <details>

@@ -1,8 +1,8 @@
 /*!
  * Moggtify for Spotify – runtime
  * Loaded by Spicetify as an extension. Draws the Moggtify page (its icon sits
- * in Spotify's top bar next to the Marketplace), runs the design engine, the
- * player helpers, the extras and the update notifier.
+ * in Spotify's top bar), runs the design engine, the player helpers, the
+ * extras and the update notifier.
  */
 (function () {
   "use strict";
@@ -1076,11 +1076,10 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Navigation – the Moggtify page sits next to the Marketplace         */
+  /* Navigation – the Moggtify page and its icon in the top bar         */
   /* ------------------------------------------------------------------ */
   // The loader registers a tiny custom app ("moggtify"), so Spotify shows a
-  // Moggtify icon in its top bar right beside the Marketplace and gives us a
-  // route. The app only calls M.page.mount(); everything is drawn here. When
+  // Moggtify icon in its top bar and gives us a route. The app only calls M.page.mount(); everything is drawn here. When
   // the app isn't registered yet (right after an update, before Spotify has
   // restarted) the same view opens as a dialog instead.
 
@@ -1096,6 +1095,26 @@
     const S = spice();
     const apps = S && S.Config && S.Config.custom_apps;
     return Array.isArray(apps) && apps.includes(PAGE.slice(1)) && !!history();
+  }
+
+  // The Marketplace opens in the Hub's Marketplace tab, so its own icon in
+  // the top bar is one icon too many: it goes. The Marketplace stays
+  // installed and /marketplace still works. Spicetify labels the icon with
+  // the Marketplace's name in Spotify's language (English or Russian so far);
+  // the next time the top bar redraws, the icon isn't even made.
+  const MARKET_NAMES = ["Marketplace", "Маркетплейс"];
+  const NAV_CSS = MARKET_NAMES.map((n) => '.custom-navlink[aria-label="' + n + '"],.main-yourLibraryX-navItem:has(.main-yourLibraryX-navLink[aria-label="' + n + '"])').join(",") + "{display:none!important}";
+  function hideMarketIcon() {
+    if (WEB) return;
+    setStyle("nav", NAV_CSS);
+    const S = spice();
+    const draw = S && S._renderNavLinks;
+    if (typeof draw !== "function" || draw.moggtify) return;
+    const without = function (apps, ...rest) {
+      return draw.call(this, Array.isArray(apps) ? apps.filter((a) => a !== "marketplace") : apps, ...rest);
+    };
+    without.moggtify = true;
+    S._renderNavLinks = without;
   }
 
   // Fallback entry in the profile menu, only while the page isn't there.
@@ -2319,7 +2338,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* The Moggtify Hub – a page next to the Marketplace (or a dialog)     */
+  /* The Moggtify Hub – its own page (or a dialog)                      */
   /* ------------------------------------------------------------------ */
 
   const TAB_ALIAS = { installed: "marketplace", about: "updates", backup: "config", profile: "config", configs: "config" };
@@ -3011,6 +3030,7 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
 
   async function boot() {
     watchHead();
+    hideMarketIcon();
     document.documentElement.setAttribute("data-moggtify", VERSION);
     hotkey("ctrl+shift+m", () => { hub.toggle(); return true; }, { allowInInputs: true });
     hotkey("escape", () => (hub.host === "dialog" ? (hub.close(), true) : false), { allowInInputs: true });

@@ -7,12 +7,20 @@
 // Every lobby is one Durable Object, named after its code: it holds the
 // lobby, talks to everyone in it and sleeps (hibernates) between messages,
 // which keeps it inside Cloudflare's free plan.
+//
+// Listeners' own audio files go from the listener who has the file straight
+// on to the others, piece by piece (binary messages, see room.js). Nothing of
+// a file is ever stored here.
 
 import { DurableObject } from "cloudflare:workers";
-import { apply, createRoom, join, makeCode, nextWake, normCode, publicState, setOffline, tick } from "./room.js";
+import {
+  MAX_PIECE, PROTOCOL, apply, createRoom, fileOwner, join, makeCode, makePiece, nextWake, normCode,
+  publicState, readPiece, relayHead, setOffline, tick,
+} from "./room.js";
 
-const SERVICE = { ok: true, service: "moggtify-together", protocol: 1 };
+const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files"] };
 const MAX_MESSAGE = 64 * 1024;
+const FILE_BYTES_PER_HOUR = 4 * 1024 ** 3; // passed on per lobby, all listeners together
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
@@ -67,6 +75,9 @@ export class Lobby extends DurableObject {
     super(ctx, env);
     this.room = null;
     this.rate = new WeakMap();
+    this.relayRate = new WeakMap();
+    this.byteRate = new WeakMap();
+    this.relayed = { bytes: 0, since: Date.now() };
     ctx.blockConcurrencyWhile(async () => { this.room = await this.load(); });
   }
 
@@ -128,21 +139,72 @@ export class Lobby extends DurableObject {
     for (const ws of this.ctx.getWebSockets()) if (this.memberOf(ws)) this.send(ws, data);
   }
 
-  // A small token bucket per connection: 40 messages at once, 8 a second after.
-  allow(ws) {
+  // Token buckets per connection.
+  take(buckets, ws, cost, size, perSecond) {
     const now = Date.now();
-    const b = this.rate.get(ws) || { tokens: 40, at: now };
-    b.tokens = Math.min(40, b.tokens + ((now - b.at) / 1000) * 8);
+    const b = buckets.get(ws) || { tokens: size, at: now };
+    b.tokens = Math.min(size, b.tokens + ((now - b.at) / 1000) * perSecond);
     b.at = now;
-    this.rate.set(ws, b);
-    if (b.tokens < 1) return false;
-    b.tokens -= 1;
+    buckets.set(ws, b);
+    if (b.tokens < cost) return false;
+    b.tokens -= cost;
     return true;
+  }
+  // Lobby messages: 40 at once, 8 a second after.
+  allow(ws) { return this.take(this.rate, ws, 1, 40, 8); }
+
+  // Sends to every connection of one member; false when they're not here.
+  toMember(id, data) {
+    let sent = false;
+    for (const s of this.ctx.getWebSockets()) {
+      if (this.memberOf(s) !== id) continue;
+      try { s.send(data); sent = true; } catch (_) {}
+    }
+    return sent;
+  }
+
+  // Files, asked for and answered: "get" asks the file's owner for it (from
+  // piece `at` on), "got" tells the owner how far a download is, "nofile"
+  // says it can't be had (the owner doesn't have it any more, or is away).
+  relayText(ws, msg) {
+    const me = this.memberOf(ws);
+    if (!me) { this.send(ws, { type: "error", code: "hello_first" }); return; }
+    if (!this.take(this.relayRate, ws, 1, 120, 40)) return;
+    const fid = typeof msg.fid === "string" ? msg.fid.slice(0, 40) : "";
+    const owner = fileOwner(this.room, fid);
+    if (msg.type === "nofile") {
+      if (owner && owner === me && typeof msg.to === "string") this.toMember(msg.to, JSON.stringify({ type: "nofile", fid }));
+      return;
+    }
+    if (!owner) { if (msg.type === "get") this.send(ws, { type: "nofile", fid }); return; }
+    if (owner === me) return;
+    const seq = (v) => (Number.isInteger(v) && v >= 0 && v <= 100_000 ? v : 0);
+    const out = msg.type === "get" ? { type: "get", fid, from: me, at: seq(msg.at) } : { type: "got", fid, from: me, seq: seq(msg.seq) };
+    if (!this.toMember(owner, JSON.stringify(out)) && msg.type === "get") this.send(ws, { type: "nofile", fid, away: true });
+  }
+
+  // A piece of a file, from its owner to the listeners who asked for it.
+  relayPiece(ws, data) {
+    const me = this.memberOf(ws);
+    const size = (data && data.byteLength) || 0;
+    if (!me || !size) return;
+    if (size > MAX_PIECE + 4096) { this.send(ws, { type: "error", code: "too_big", for: "piece" }); return; }
+    if (!this.take(this.byteRate, ws, size, 24 * 1024 ** 2, 12 * 1024 ** 2)) { this.send(ws, { type: "error", code: "slow_down", for: "piece" }); return; }
+    const p = readPiece(data);
+    const r = p && relayHead(this.room, me, p.head);
+    if (!r) return;
+    const now = Date.now();
+    if (now - this.relayed.since > 3_600_000) this.relayed = { bytes: 0, since: now };
+    this.relayed.bytes += size * r.to.length;
+    if (this.relayed.bytes > FILE_BYTES_PER_HOUR) { this.send(ws, { type: "error", code: "files_busy", for: "piece" }); return; }
+    const out = makePiece(r.head, p.body);
+    for (const id of r.to) this.toMember(id, out);
   }
 
   async webSocketMessage(ws, data) {
     if (!this.room) { try { ws.close(4404, "not_found"); } catch (_) {} return; }
-    if (typeof data !== "string" || data.length > MAX_MESSAGE) { this.send(ws, { type: "error", code: "too_big" }); return; }
+    if (typeof data !== "string") { this.relayPiece(ws, data); return; }
+    if (data.length > MAX_MESSAGE) { this.send(ws, { type: "error", code: "too_big" }); return; }
     let msg;
     try { msg = JSON.parse(data); } catch (_) { this.send(ws, { type: "error", code: "bad_json" }); return; }
     if (!msg || typeof msg !== "object") return;
@@ -150,6 +212,7 @@ export class Lobby extends DurableObject {
 
     // Clock sync: answered right away, nothing stored.
     if (msg.type === "ping") { this.send(ws, { type: "pong", t: msg.t, s: now }); return; }
+    if (msg.type === "get" || msg.type === "got" || msg.type === "nofile") { this.relayText(ws, msg); return; }
     if (!this.allow(ws)) { this.send(ws, { type: "error", code: "slow_down" }); return; }
 
     if (msg.type === "hello") {
@@ -168,7 +231,7 @@ export class Lobby extends DurableObject {
         }
       }
       await this.save(false);
-      this.send(ws, { type: "welcome", you: id, protocol: SERVICE.protocol, state: publicState(this.room, true) });
+      this.send(ws, { type: "welcome", you: id, protocol: SERVICE.protocol, features: SERVICE.features, state: publicState(this.room, true) });
       for (const other of this.ctx.getWebSockets()) {
         if (other !== ws && this.memberOf(other)) this.send(other, { type: "state", state: publicState(this.room, false) });
       }

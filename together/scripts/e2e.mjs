@@ -1,8 +1,10 @@
 // End-to-end check against a running lobby server.
 //   npx wrangler dev --port 8787        (in another terminal)
 //   node scripts/e2e.mjs ws://127.0.0.1:8787
-// Several fake listeners create, join, queue, pause, get kicked and leave.
+// Several fake listeners create, join, queue, pause, pass a file on, get
+// kicked and leave.
 import assert from "node:assert/strict";
+import { makePiece, readPiece } from "../src/room.js";
 
 const BASE = (process.argv[2] || "ws://127.0.0.1:8787").replace(/\/+$/, "");
 const id22 = (n) => String(n).padStart(22, "x");
@@ -12,11 +14,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function client(path, name, k) {
   const ws = new WebSocket(BASE + path);
+  ws.binaryType = "arraybuffer";
   const inbox = [];
   const waiters = [];
   let closed = null;
   ws.addEventListener("message", (e) => {
-    const msg = JSON.parse(e.data);
+    const p = typeof e.data === "string" ? null : readPiece(e.data);
+    const msg = p ? { type: "_piece", head: p.head, body: Array.from(p.body) } : JSON.parse(e.data);
     const w = waiters.findIndex((x) => x.match(msg));
     if (w >= 0) waiters.splice(w, 1)[0].resolve(msg);
     else inbox.push(msg);
@@ -28,7 +32,8 @@ function client(path, name, k) {
     get closed() { return closed; },
     opened: new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); }),
     send(msg) { ws.send(JSON.stringify(msg)); },
-    hello() { c.send({ type: "hello", key: k, name }); },
+    hello() { c.send({ type: "hello", key: k, name, v: 2 }); },
+    piece(head, bytes) { ws.send(makePiece(head, new Uint8Array(bytes))); },
     // Next message matching fn (by type when fn is a string).
     next(fn, ms = 4000) {
       const match = typeof fn === "string" ? (m) => m.type === fn : fn;
@@ -148,9 +153,46 @@ const moved = await B2.state((s) => s.now && s.now.uri === track(2).uri, 8000);
 assert.equal(moved.play.paused, false);
 ok("a finished song moves on by itself (server timer)");
 
+// Alice plays her own file: it waits until Bob has it, then starts for both.
+assert.equal(health.protocol, 2);
+assert.ok(health.features.includes("files"));
+const fid = "e2efile000000001";
+const file = { uri: "moggtify:file:" + fid, name: "My demo", artists: "Alice", duration: 60_000, size: 6 };
+A.send({ type: "play", track: file });
+const sf = await B2.state((s) => s.now && s.now.uri === file.uri);
+assert.equal(sf.play.paused, true);
+assert.equal(sf.wait.qid, sf.now.qid);
+assert.equal(sf.now.size, 6);
+B2.send({ type: "get", fid });
+const want = await A.next("get");
+assert.deepEqual(want, { type: "get", fid, from: wb.you, at: 0 });
+A.piece({ fid, to: [wb.you], seq: 0, of: 2, size: 6, type: "audio/mpeg" }, [1, 2, 3]);
+A.piece({ fid, to: [wb.you, "m404"], seq: 1, of: 2, size: 6, type: "audio/mpeg" }, [4, 5, 6]);
+const p0 = await B2.next("_piece"), p1 = await B2.next("_piece");
+assert.deepEqual(p0.head, { fid, seq: 0, of: 2, size: 6, type: "audio/mpeg" });
+assert.deepEqual([...p0.body, ...p1.body], [1, 2, 3, 4, 5, 6]);
+B2.send({ type: "got", fid, seq: 1 });
+assert.deepEqual(await A.next("got"), { type: "got", fid, from: wb.you, seq: 1 });
+ok("a file goes from Alice to Bob piece by piece");
+
+B2.piece({ fid, to: [wa.you], seq: 0, of: 1, size: 3, type: "x" }, [9, 9, 9]); // not Bob's file
+B2.send({ type: "get", fid: "nosuchfile000001" });
+assert.deepEqual(await B2.next("nofile"), { type: "nofile", fid: "nosuchfile000001" });
+await assert.rejects(A.next("_piece", 600));
+A.send({ type: "nofile", fid, to: wb.you });
+assert.deepEqual(await B2.next("nofile"), { type: "nofile", fid });
+ok("only the owner passes a file on; unknown files say so");
+
+A.send({ type: "ready", qid: sf.now.qid });
+B2.send({ type: "ready", qid: sf.now.qid });
+const go = await B2.state((s) => s.now && s.now.uri === file.uri && !s.play.paused);
+assert.equal(go.wait, null);
+ok("everyone has the file → it starts for all at once");
+
 A.send({ type: "leave" });
-await B2.state((s) => s.members.length === 1 && s.host === wb.you);
-ok("host leaves → the other listener hosts");
+const after = await B2.state((s) => s.members.length === 1 && s.host === wb.you);
+assert.notEqual(after.now && after.now.uri, file.uri);
+ok("host leaves → the other listener hosts, Alice's file goes with her");
 
 B2.send({ type: "leave" });
 await sleep(400);

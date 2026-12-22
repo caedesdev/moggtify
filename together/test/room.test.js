@@ -2,8 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  LIMITS, apply, cleanImage, cleanText, cleanTrack, createRoom, join, makeCode, nextWake, normCode,
-  position, publicState, setOffline, tick,
+  LIMITS, MAX_PIECE, PROTOCOL, apply, cleanImage, cleanText, cleanTrack, createRoom, fileIdOf, fileOwner, isFileUri,
+  join, makeCode, makePiece, nextWake, normCode, position, publicState, readPiece, relayHead, setOffline, tick,
 } from "../src/room.js";
 
 const KEY_A = "aaaaaaaaaaaaaaaaaaaa";
@@ -307,4 +307,169 @@ test("unknown messages and strangers are refused", () => {
   assert.equal(apply(room, a, { type: "explode" }, t0).error, "unknown");
   assert.equal(apply(room, "m999", { type: "pause" }, t0).error, "not_member");
   assert.equal(apply(room, a, null, t0).error, "bad_request");
+});
+
+/* ---- your own files ---- */
+
+const fileTrack = (n, duration = 180_000, size = 4_000_000) => ({ uri: "moggtify:file:" + ("f" + n).padEnd(16, "0"), name: "Clip " + n, artists: "Me", image: "https://i.scdn.co/image/x", duration, size });
+// A lobby where everyone runs a version that plays files.
+function fileLobby(t0 = 1_000_000) {
+  const room = createRoom("7K2P9X", t0);
+  const a = join(room, { key: KEY_A, name: "Alice", v: PROTOCOL }, t0).member;
+  const b = join(room, { key: KEY_B, name: "Bob", v: PROTOCOL }, t0 + 10).member;
+  return { room, a: a.id, b: b.id, t0 };
+}
+
+test("files: only where allowed, with a size, never with an image", () => {
+  const f = fileTrack(1);
+  assert.equal(cleanTrack(f), null); // a "next from" list never holds files
+  const t = cleanTrack(f, true);
+  assert.equal(t.uri, f.uri);
+  assert.equal(t.image, "");
+  assert.equal(t.size, 4_000_000);
+  assert.equal(cleanTrack({ ...f, name: "" }, true).name, "Audio file");
+  assert.equal(cleanTrack({ ...f, size: 0 }, true), null);
+  assert.equal(cleanTrack({ ...f, size: LIMITS.fileBytes + 1 }, true), null);
+  assert.equal(cleanTrack({ ...f, size: "12x" }, true), null);
+  assert.equal(cleanTrack({ ...f, size: 1.5 }, true), null);
+  assert.equal(cleanTrack({ ...f, uri: "moggtify:file:short" }, true), null);
+  assert.equal(cleanTrack({ ...f, uri: "moggtify:file:../../etc/passwd" }, true), null);
+  assert.ok(cleanTrack(track(1), true)); // songs are still fine
+  assert.equal(isFileUri(f.uri), true);
+  assert.equal(fileIdOf(f.uri), "f1".padEnd(16, "0"));
+  assert.equal(fileIdOf(track(1).uri), "");
+});
+
+test("files: a file waits until everyone has loaded it, then starts for all", () => {
+  const { room, a, b, t0 } = fileLobby();
+  assert.equal(apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100).added, 1);
+  assert.equal(room.now.uri, fileTrack(1).uri);
+  assert.equal(room.now.by, a);
+  assert.equal(room.play.paused, true);
+  assert.deepEqual(room.wait, { qid: room.now.qid, until: t0 + 100 + LIMITS.waitMs, ready: [] });
+  assert.equal(fileOwner(room, fileIdOf(room.now.uri)), a);
+  assert.equal(apply(room, a, { type: "ready", qid: room.now.qid }, t0 + 300).changed, true);
+  assert.equal(room.play.paused, true); // Bob is still loading
+  assert.equal(apply(room, a, { type: "ready", qid: room.now.qid }, t0 + 350).changed, false); // said already
+  assert.equal(apply(room, b, { type: "ready", qid: 999 }, t0 + 400).changed, false); // not that one
+  apply(room, b, { type: "ready", qid: room.now.qid }, t0 + 900);
+  assert.equal(room.wait, null);
+  assert.deepEqual(room.play, { paused: false, pos: 0, at: t0 + 900 });
+  assert.equal(position(room, t0 + 1900), 1000);
+});
+
+test("files: nobody waits for old versions, offline listeners or forever", () => {
+  const t0 = 1_000_000;
+  const room = createRoom("7K2P9X", t0);
+  const a = join(room, { key: KEY_A, name: "Alice", v: PROTOCOL }, t0).member.id;
+  const old = join(room, { key: KEY_B, name: "Old" }, t0).member.id; // a version without files
+  const c = join(room, { key: KEY_C, name: "Cleo", v: PROTOCOL }, t0).member.id;
+  assert.equal(room.members.find((m) => m.id === old).v, 1);
+  apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100);
+  apply(room, a, { type: "ready", qid: room.now.qid }, t0 + 200);
+  assert.equal(room.play.paused, true); // waits for Cleo, not for Old
+  assert.equal(setOffline(room, c, t0 + 300), true); // Cleo's gone: no more waiting
+  assert.equal(room.wait, null);
+  assert.equal(room.play.paused, false);
+  // The wait has an end.
+  apply(room, a, { type: "add", tracks: [fileTrack(2)] }, t0 + 400);
+  apply(room, a, { type: "next" }, t0 + 500);
+  join(room, { key: KEY_C, name: "Cleo", v: PROTOCOL }, t0 + 600); // back, but never ready
+  apply(room, a, { type: "ready", qid: room.now.qid }, t0 + 700);
+  assert.equal(room.play.paused, true);
+  assert.equal(nextWake(room, t0 + 800), t0 + 500 + LIMITS.waitMs + 20);
+  assert.equal(tick(room, t0 + 500 + LIMITS.waitMs - 1).changed, false);
+  assert.equal(tick(room, t0 + 500 + LIMITS.waitMs).changed, true);
+  assert.equal(room.wait, null);
+  assert.equal(room.play.paused, false);
+});
+
+test("files: pause, play or seek while waiting ends the wait", () => {
+  const { room, a, t0 } = fileLobby();
+  apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100);
+  assert.ok(room.wait);
+  apply(room, a, { type: "resume" }, t0 + 200);
+  assert.equal(room.wait, null);
+  assert.deepEqual(room.play, { paused: false, pos: 0, at: t0 + 200 });
+  apply(room, a, { type: "add", tracks: [fileTrack(2)] }, t0 + 300);
+  apply(room, a, { type: "next" }, t0 + 400);
+  assert.ok(room.wait);
+  assert.equal(apply(room, a, { type: "pause" }, t0 + 500).changed, true);
+  assert.equal(room.wait, null);
+  assert.equal(room.play.paused, true); // stays at the start
+  apply(room, a, { type: "add", tracks: [fileTrack(3)] }, t0 + 600);
+  apply(room, a, { type: "next" }, t0 + 700);
+  apply(room, a, { type: "seek", pos: 30_000 }, t0 + 800);
+  assert.equal(room.wait, null);
+  assert.equal(position(room, t0 + 900), 30_000);
+  // A Spotify song never waits.
+  apply(room, a, { type: "play", track: track(9) }, t0 + 1000);
+  assert.equal(room.wait, null);
+  assert.equal(room.play.paused, false);
+  assert.equal(publicState(room, false).wait, null);
+});
+
+test("files: whoever leaves takes their files along; offline keeps them", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100); // on now
+  apply(room, a, { type: "add", tracks: [fileTrack(2), track(1)] }, t0 + 200);
+  apply(room, b, { type: "add", tracks: [fileTrack(3)] }, t0 + 300);
+  assert.deepEqual(room.queue.map((t) => t.name), ["Clip 2", "Song 1", "Clip 3"]);
+  assert.equal(publicState(room, true).wait.qid, room.now.qid);
+  // Offline for a moment: everything stays.
+  setOffline(room, a, t0 + 400);
+  assert.equal(room.queue.length, 3);
+  assert.equal(room.now.name, "Clip 1");
+  join(room, { key: KEY_A, name: "Alice", v: PROTOCOL }, t0 + 500);
+  // Leaving for good: Alice's files go, the next song comes on.
+  const r = apply(room, a, { type: "leave" }, t0 + 600);
+  assert.equal(r.lists, true);
+  assert.equal(room.now.name, "Song 1");
+  assert.deepEqual(room.queue.map((t) => t.name), ["Clip 3"]);
+  assert.equal(room.history.some((t) => t.name.startsWith("Clip")), false);
+  assert.equal(fileOwner(room, fileIdOf(fileTrack(1).uri)), "");
+  assert.equal(fileOwner(room, fileIdOf(fileTrack(3).uri)), b);
+});
+
+test("files: a removed listener's files go too, also after the grace time", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "add", tracks: [track(1)] }, t0 + 100);
+  apply(room, b, { type: "add", tracks: [fileTrack(1), fileTrack(2)] }, t0 + 200);
+  const r = apply(room, a, { type: "kick", member: b }, t0 + 300);
+  assert.equal(r.lists, true);
+  assert.equal(room.queue.length, 0);
+  const c = join(room, { key: KEY_C, name: "Cleo", v: PROTOCOL }, t0 + 400).member.id;
+  apply(room, c, { type: "add", tracks: [fileTrack(3)] }, t0 + 500);
+  setOffline(room, c, t0 + 600);
+  const out = tick(room, t0 + 600 + LIMITS.graceMs);
+  assert.equal(out.lists, true);
+  assert.equal(room.queue.length, 0);
+});
+
+test("files: pieces are read back as they were made", () => {
+  const body = new Uint8Array([1, 2, 3, 250, 0, 7]);
+  const p = readPiece(makePiece({ fid: "abc", seq: 2, of: 5 }, body).buffer);
+  assert.deepEqual(p.head, { fid: "abc", seq: 2, of: 5 });
+  assert.deepEqual(Array.from(p.body), Array.from(body));
+  assert.equal(readPiece(new Uint8Array([0])), null);
+  assert.equal(readPiece(new Uint8Array([0, 200, 1, 2])), null); // header longer than the message
+  assert.equal(readPiece(new Uint8Array([0, 3, 0x6e, 0x6f, 0x21])), null); // not JSON
+  assert.equal(readPiece(makePiece([1, 2], new Uint8Array(0))), null); // not an object
+  assert.ok(MAX_PIECE >= 128 * 1024);
+});
+
+test("files: only the owner sends pieces, and only to people in the lobby", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100);
+  const fid = fileIdOf(fileTrack(1).uri);
+  const ok = relayHead(room, a, { fid, to: [b, b, "m99", a], seq: 0, of: 3, size: 4_000_000, type: "audio/mpeg<script>", extra: 1 });
+  assert.deepEqual(ok.to, [b]);
+  assert.deepEqual(ok.head, { fid, seq: 0, of: 3, size: 4_000_000, type: "audio/mpegscript" });
+  assert.equal(relayHead(room, b, { fid, to: [a], seq: 0, of: 3, size: 10 }), null); // not Bob's file
+  assert.equal(relayHead(room, a, { fid: "nope", to: [b], seq: 0, of: 3, size: 10 }), null);
+  assert.equal(relayHead(room, a, { fid, to: [], seq: 0, of: 3, size: 10 }), null);
+  assert.equal(relayHead(room, a, { fid, to: [b], seq: 3, of: 3, size: 10 }), null);
+  assert.equal(relayHead(room, a, { fid, to: [b], seq: -1, of: 3, size: 10 }), null);
+  assert.equal(relayHead(room, a, { fid, to: [b], seq: 0, of: 3, size: LIMITS.fileBytes + 1 }), null);
+  assert.equal(relayHead(room, a, { fid, to: "m2", seq: 0, of: 3, size: 10 }), null);
 });

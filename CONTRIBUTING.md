@@ -86,7 +86,7 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 
 - `moggtify.js`: the Hub, the update notice and the update/Marketplace tabs
 - `together.js`: Listen together (the Together tab); its lobby server lives in [`together/`](together/README.md)
-- `app/`: the custom app that gives Moggtify its own page and top-bar icon next to the Marketplace
+- `app/`: the custom app that gives Moggtify its own page and top-bar icon (moggtify.js hides the Marketplace's own icon there, since the Hub has it)
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
 - `web/shim.js`: Moggtify Web's stand-in for Spicetify on open.spotify.com; it finds Spotify's player and services in the web player
