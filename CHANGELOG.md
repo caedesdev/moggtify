@@ -2,7 +2,7 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
-## Unreleased
+## 1.9.2
 
 - **Update now** also works when Moggtify's helper isn't running: the update downloads right inside Spotify, then you click **Reload now**. No browser, no installer.
 - When Spotify starts before the helper, Moggtify waits for it instead of asking you to download the update by hand.

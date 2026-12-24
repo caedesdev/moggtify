@@ -59,7 +59,7 @@
 
   function makeState() {
     const s = {
-      version: "1.9.1",
+      version: "1.9.2",
       updateMode: q.get("umode") || "auto",
       mode: q.get("mode") || "",
       platform: q.get("platform") || "windows",
