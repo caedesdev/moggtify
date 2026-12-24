@@ -2,7 +2,7 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
-## Unreleased
+## 1.9.3
 
 - Listen together: when one of your own files plays, Spotify's player shows it for everyone in the lobby, with cover, title, artist and time. The time bar and the buttons there move the file.
 - Files bring their cover along, on the Together tab too. Title, artist and cover are read from MP3, FLAC, M4A, OGG and WAV files.
