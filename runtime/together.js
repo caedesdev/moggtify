@@ -2249,7 +2249,6 @@
     M.hub.addTab({
       id: "together",
       label: "Together",
-      icon: IC.together,
       sub: "Listen with friends: same song, same second. No Premium needed.",
       before: "config",
       aliases: ["lobby", "jam"],

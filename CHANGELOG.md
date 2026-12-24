@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## Unreleased
+
+- The tabs on the Moggtify page are plain words now, without boxes and icons. All of them stay in sight: in a narrow window they move to a second row, so Config and Updates no longer fall off the edge.
+- Vibe Glow doesn't make Spotify stutter any more when the song changes.
+- With Ambient or a Glass design, the list no longer shines through the top of the Moggtify page while you scroll.
+
 ## 1.9.0
 
 - Listen together: the music doesn't stop any more. When the queue is empty, the lobby goes on with similar songs from Spotify's song radio. The host can switch that off on the Together tab.

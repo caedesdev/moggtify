@@ -187,7 +187,6 @@
     broom: P('<path d="M14.5 3.5 20.5 9.5M12 6l6 6M10.5 7.5l6 6-3.5 7-9.5-9.5z"/><path d="m7 15 2 2"/>'),
     update: P('<path d="M12 4v10.5M7.5 10l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>', 'stroke-width="2.1"'),
     refresh: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>', 'stroke-width="2.1"'),
-    config: P('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="11" r="2.2"/><path d="M5.8 16.2c.6-1.5 1.8-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 10h3.5M14.5 13.5h2.5"/>'),
     download: P('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>'),
     upload: P('<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M5 19h14"/>'),
     rocket: P('<path d="M12.5 15.5 8.5 11.5c1.6-4.3 4.7-7.2 10-7.5-.3 5.3-3.2 8.4-7.5 10z"/><path d="M9.5 12.5 6 12l2.5-3.5h3M11.5 14.5l.5 3.5 3.5-2.5v-3"/><path d="M6.5 15.5c-1.5.5-2 2-2 4 2 0 3.5-.5 4-2"/>'),
@@ -2351,12 +2350,12 @@
 
   const TAB_ALIAS = { installed: "marketplace", about: "updates", backup: "config", profile: "config", configs: "config" };
   const TABS = [
-    { id: "designs", label: "Designs", icon: ICONS.designs, sub: "Recolor Spotify in one click. Changes apply live and stay after restarts.", render: renderDesignsTab },
-    { id: "studio", label: "Studio", icon: ICONS.studio, sub: "Mix your own design. Two colors are enough – Moggtify builds the rest.", render: renderStudioTab },
-    { id: "extras", label: "Extras", icon: ICONS.extras, sub: "Small upgrades that run inside Spotify. Switch them on or off any time.", render: renderExtrasTab },
-    { id: "marketplace", label: "Marketplace", icon: ICONS.store, sub: "Community themes, extensions and apps – and what Moggtify set up for you.", render: renderMarketplaceTab },
-    { id: "config", label: "Config", icon: ICONS.config, sub: "Save your whole setup as a config file, restore it, or load one from a friend.", render: renderConfigTab },
-    { id: "updates", label: "Updates", icon: ICONS.update, sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
+    { id: "designs", label: "Designs", sub: "Recolor Spotify in one click. Changes apply live and stay after restarts.", render: renderDesignsTab },
+    { id: "studio", label: "Studio", sub: "Mix your own design. Two colors are enough – Moggtify builds the rest.", render: renderStudioTab },
+    { id: "extras", label: "Extras", sub: "Small upgrades that run inside Spotify. Switch them on or off any time.", render: renderExtrasTab },
+    { id: "marketplace", label: "Marketplace", sub: "Community themes, extensions and apps – and what Moggtify set up for you.", render: renderMarketplaceTab },
+    { id: "config", label: "Config", sub: "Save your whole setup as a config file, restore it, or load one from a friend.", render: renderConfigTab },
+    { id: "updates", label: "Updates", sub: "Moggtify keeps itself up to date from GitHub.", render: renderUpdatesTab },
   ];
   if (WEB) TABS.splice(TABS.findIndex((t) => t.id === "marketplace"), 1); // Spicetify's Marketplace is desktop-only
   const tabId = (id) => { id = TAB_ALIAS[id] || id; return TABS.some((t) => t.id === id) ? id : null; };
@@ -2364,7 +2363,7 @@
   // before the hub opens show up in it; "before" names the tab to sit in front of.
   function addTab(def) {
     if (!def || !def.id || typeof def.render !== "function" || TABS.some((t) => t.id === def.id)) return () => {};
-    const t = { id: String(def.id), label: String(def.label || def.id), icon: def.icon || ICONS.sparkle, sub: String(def.sub || ""), render: def.render };
+    const t = { id: String(def.id), label: String(def.label || def.id), sub: String(def.sub || ""), render: def.render };
     const at = TABS.findIndex((x) => x.id === (def.before || "config"));
     TABS.splice(at < 0 ? TABS.length : at, 0, t);
     for (const a of def.aliases || []) if (!TABS.some((x) => x.id === a)) TAB_ALIAS[a] = t.id;
@@ -2378,7 +2377,7 @@
       type: "button", role: "tab", id: "mogg-tab-" + t.id, class: "mogg-tab", "data-tab": t.id,
       "aria-controls": "mogg-hub-panel", "aria-selected": "false", tabindex: "-1",
       onclick: () => view.select(t.id),
-    }, el("span", { class: "i", html: t.icon }), el("span", { class: "label" }, t.label)));
+    }, t.label));
     const subEl = el("p", { class: "mogg-sub" });
     const pill = el("button", { type: "button", class: "mogg-pill", hidden: true, onclick: () => view.select("updates", { focus: true }) });
     const panel = el("div", { class: "mogg-panel", id: "mogg-hub-panel", role: "tabpanel", tabindex: "-1" });
@@ -2413,8 +2412,6 @@
         for (const b of tabButtons) {
           const on = b.dataset.tab === t.id;
           b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
-          // keep the active pill visible when the bar scrolls (narrow windows)
-          if (on && b.parentNode) { const bar = b.parentNode; const l = b.offsetLeft - bar.offsetLeft; if (l < bar.scrollLeft || l + b.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = Math.max(0, l - 24); }
         }
         subEl.textContent = t.sub;
         panel.setAttribute("aria-labelledby", "mogg-tab-" + t.id);
@@ -2585,7 +2582,7 @@ font-family:var(--encore-body-font-stack,"SpotifyMixUI","CircularSp",system-ui,"
 .mogg-hubview :focus{outline:none}
 .mogg-hubview :focus-visible{outline:2px solid var(--mh-accent);outline-offset:2px}
 
-.mogg-top{position:sticky;top:0;z-index:3;padding:28px var(--mh-pad) 0;background:linear-gradient(180deg,rgba(var(--mh-accent-rgb),.16),rgba(var(--mh-accent-rgb),0) 100%),var(--background-base,var(--mh-base));box-shadow:0 1px 0 var(--mh-line)}
+.mogg-top{position:sticky;top:0;z-index:3;container-type:inline-size;padding:28px var(--mh-pad) 0;background:linear-gradient(180deg,rgba(var(--mh-accent-rgb),.16),rgba(var(--mh-accent-rgb),0) 100%),var(--mh-base);box-shadow:0 1px 0 var(--mh-line)}
 .mogg-top-row{display:flex;align-items:center;gap:16px;min-width:0}
 .mogg-badge{position:relative;flex:none;width:52px;height:52px;border-radius:14px;display:grid;place-items:center;color:#02130a;
 background:linear-gradient(150deg,#8af6bb 0%,#1ed760 50%,#0f8f3f 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 0 rgba(0,0,0,.18),0 10px 26px -10px rgba(30,215,96,.8)}
@@ -2599,14 +2596,11 @@ background:linear-gradient(150deg,#8af6bb 0%,#1ed760 50%,#0f8f3f 100%);box-shado
 .mogg-pill:hover{background:rgba(var(--mh-accent-rgb),.24);transform:scale(1.03)}
 .mogg-pill i{width:8px;height:8px;border-radius:50%;background:var(--mh-accent);box-shadow:0 0 0 0 rgba(var(--mh-accent-rgb),.6);animation:mogg-ping 1.8s ease-out infinite}
 @keyframes mogg-ping{70%{box-shadow:0 0 0 8px rgba(var(--mh-accent-rgb),0)}100%{box-shadow:0 0 0 0 rgba(var(--mh-accent-rgb),0)}}
-.mogg-tabs{display:flex;gap:8px;padding:20px 0 14px;overflow-x:auto;scrollbar-width:none}
-.mogg-tabs::-webkit-scrollbar{display:none}
-.mogg-tab{all:unset;box-sizing:border-box;cursor:pointer;flex:none;display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 15px 0 12px;border-radius:99px;background:var(--mh-fill2);color:var(--mh-text);font-size:13.5px;font-weight:700;transition:background-color .15s ease,color .15s ease,transform .15s var(--mh-ease)}
-.mogg-tab .i{display:grid;place-items:center;width:17px;height:17px}
-.mogg-tab svg{width:17px;height:17px}
-.mogg-tab:hover{background:var(--mh-fill3)}
-.mogg-tab:active{transform:scale(.97)}
-.mogg-tab[aria-selected="true"]{background:var(--mh-text);color:var(--mh-base)}
+/* Plain words, sized to the page. All of them stay in sight: when they don't fit in one row, they wrap. */
+.mogg-tabs{display:flex;flex-wrap:wrap;gap:2px .9em;padding:18px 0 14px;font-family:var(--encore-title-font-stack,inherit);font-size:clamp(18px,3.1cqi,24px);font-weight:700;line-height:1.35;letter-spacing:-.01em}
+.mogg-tab{all:unset;cursor:pointer;border-radius:6px;color:rgba(var(--mh-rgb),.5);transition:color .15s ease}
+.mogg-tab:hover{color:rgba(var(--mh-rgb),.8)}
+.mogg-tab[aria-selected="true"]{color:var(--mh-text)}
 .mogg-panel{padding:22px var(--mh-pad) 56px;min-width:0}
 .mogg-panel:focus-visible{outline:none}
 .mogg-page-host{min-height:100%}
@@ -2883,8 +2877,6 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
 .mogg-fine .mogg-link{color:var(--mh-sub)}
 
 @media (max-width:860px){
-.mogg-tab .label{display:none}
-.mogg-tab{padding:0 11px}
 .mogg-h1{font-size:26px}
 .mogg-badge{width:42px;height:42px;border-radius:12px}
 .mogg-facts{grid-template-columns:minmax(0,1fr)}

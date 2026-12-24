@@ -98,7 +98,7 @@ async function run() {
 
   await ev(`document.querySelector(".mogg-web-btn") && document.querySelector(".mogg-web-btn").click()`);
   await sleep(900);
-  const tabs = await ev(`[...document.querySelectorAll(".mogg-hubview .mogg-tab .label")].map((t) => t.textContent)`) || [];
+  const tabs = await ev(`[...document.querySelectorAll(".mogg-hubview .mogg-tab")].map((t) => t.textContent)`) || [];
   ok(tabs.includes("Designs") && tabs.includes("Together") && !tabs.includes("Marketplace"), "Hub opens, without the Marketplace", tabs.join(", "));
   await shot("2-hub");
   const bg = () => ev(`getComputedStyle(document.querySelector(".encore-dark-theme") || document.body).getPropertyValue("--background-base").trim()`);
