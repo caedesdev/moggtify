@@ -9,6 +9,10 @@
 // it's paused, and what comes next. Listeners can also play their own audio
 // files for the lobby: those are passed on from the listener who has the file
 // to the others piece by piece (see worker.js) and never stored here.
+//
+// When nobody picked anything more, the lobby goes on with similar songs. The
+// server knows nothing about music: it asks one of the listeners, whose
+// Moggtify finds them in Spotify (see plan()).
 
 export const LIMITS = {
   members: 20,
@@ -24,10 +28,16 @@ export const LIMITS = {
   banned: 50,
   fileBytes: 40 * 1024 * 1024, // one audio file
   waitMs: 15_000,        // a file waits this long at most for everyone to load it
+  auto: 40,              // similar songs lined up for when nothing else is left
+  autoLow: 3,            // with fewer songs left than this, more are looked for
+  played: 80,            // the last songs, which don't come again as similar ones
+  askMs: 20_000,         // how long a listener may look for similar songs
 };
 
-// Version 2 listeners can play files.
-export const PROTOCOL = 2;
+// Version 2 listeners can play files, version 3 finds similar songs.
+export const PROTOCOL = 3;
+const PLAYS_FILES = 2;
+const FINDS_SONGS = 3;
 
 export const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 export const CODE_LEN = 6;
@@ -93,12 +103,15 @@ export function cleanTrack(t, files = false) {
 }
 const cleanAny = (t) => cleanTrack(t, true);
 
+// The songs people lined up: the queue, then the list the last song came from.
+const upNext = (room) => (room.context ? room.queue.concat(room.context.tracks) : room.queue);
+
 // Who has the file with this id: the listener who added it (while it's on,
-// queued or in the history), or "".
+// coming up or in the history), or "".
 export function fileOwner(room, fid) {
   if (typeof fid !== "string" || !fid) return "";
   const uri = "moggtify:file:" + fid;
-  const t = [room.now, ...room.queue, ...room.history].find((x) => x && x.uri === uri);
+  const t = [room.now, ...upNext(room), ...room.history].find((x) => x && x.uri === uri);
   return t ? t.by || "" : "";
 }
 
@@ -116,19 +129,25 @@ export function createRoom(code, now) {
     host: "",
     members: [],        // { id, key, name, avatar, joined, online, offlineAt }
     banned: [],         // keys of people the host removed
-    settings: { guestsControl: true },
+    settings: { guestsControl: true, autoplay: true },
     now: null,          // the song that's on: track + { qid, by }
     play: { paused: true, pos: 0, at: now }, // position = pos (+ time since at, unless paused)
     wait: null,         // a file that just came on waits for everyone to load it: { qid, until, ready: [ids] }
     queue: [],
     context: null,      // { uri, name, by, tracks: [...] }
+    auto: [],           // similar songs, for when the queue and the list are done; they carry auto: true
+    ask: null,          // who is looking for more of them: { id, to, until, seeds, tried: [ids] }
     history: [],
+    played: [],         // ids of the last songs
     groups: {},         // a playlist or album added in one go: id -> { id, name, image, uri, by }; its songs carry g: id
   };
 }
 
-// Lobbies saved before groups existed don't have the field yet.
+// Lobbies saved by an older server don't have every field yet.
 const groupsOf = (room) => room.groups || (room.groups = {});
+const autoOf = (room) => room.auto || (room.auto = []);
+const playedOf = (room) => room.played || (room.played = []);
+const autoplays = (room) => room.settings.autoplay !== false;
 
 function cleanGroup(from) {
   if (!from || typeof from !== "object") return null;
@@ -173,6 +192,11 @@ function startTrack(room, track, now, { history = true } = {}) {
   if (history) pushHistory(room, room.now);
   room.now = track;
   room.wait = null;
+  if (track && isTrackUri(track.uri)) {
+    const played = playedOf(room);
+    played.push(songId(track));
+    if (played.length > LIMITS.played) played.splice(0, played.length - LIMITS.played);
+  }
   if (track && isFileUri(track.uri)) {
     // Everyone first loads the file, then it starts for all at once.
     setPlay(room, now, true, 0);
@@ -187,20 +211,22 @@ function checkWait(room, now) {
   const w = room.wait;
   if (!w) return false;
   if (!room.now || room.now.qid !== w.qid) { room.wait = null; return true; }
-  const need = room.members.filter((m) => m.online && (m.v || 1) >= PROTOCOL);
+  const need = room.members.filter((m) => m.online && (m.v || 1) >= PLAYS_FILES);
   if (now < w.until && need.some((m) => !w.ready.includes(m.id))) return false;
   room.wait = null;
   setPlay(room, now, false, 0);
   return true;
 }
 
-// The next song: the queue first, then the list the last song came from.
+// The next song: the queue first, then the list the last song came from, then
+// similar songs.
 function advance(room, now) {
   let next = room.queue.shift() || null;
   if (!next && room.context) {
     next = room.context.tracks.shift() || null;
     if (!room.context.tracks.length) room.context = null;
   }
+  if (!next && autoplays(room)) next = autoOf(room).shift() || null;
   if (next) { startTrack(room, next, now); return true; }
   pushHistory(room, room.now);
   room.now = null;
@@ -208,11 +234,53 @@ function advance(room, now) {
   return false;
 }
 
+/* ---- similar songs, when nobody picked anything more ---- */
+
+const songId = (t) => t.uri.slice(t.uri.lastIndexOf(":") + 1);
+
+// Which songs the next ones should sound like: the last ones that will have
+// played by then, latest first.
+function seedsOf(room) {
+  return [...room.history, room.now, ...upNext(room)].filter(Boolean).slice(-3).reverse()
+    .map((t) => ({ uri: t.uri, name: t.name, artists: t.artists }));
+}
+
+const roundOf = (room) => (room.now ? room.now.qid : 0) + " " + (seedsOf(room)[0] || { uri: "" }).uri;
+
+// Someone picked something: the similar songs lined up before don't fit any more.
+function dropAuto(room) {
+  room.auto = [];
+  room.ask = null;
+  room.askedFor = "";
+}
+
+// Few songs left: one of the listeners looks for similar ones, the host
+// first. Whoever doesn't answer in time or finds nothing passes it on to the
+// next. Once somebody found some, or nobody did, the next song is soon enough
+// to ask again. Runs after every change; true when it changed something itself.
+function plan(room, now) {
+  const auto = autoOf(room), ask = room.ask || null;
+  if (!autoplays(room) || upNext(room).length + auto.length >= LIMITS.autoLow) {
+    room.ask = null;
+    return !!ask;
+  }
+  const can = (m) => m.online && (m.v || 1) >= FINDS_SONGS;
+  if (ask && now < ask.until && room.members.some((m) => m.id === ask.to && can(m))) return false;
+  const seeds = seedsOf(room), round = roundOf(room);
+  if (!ask && (!seeds.length || room.askedFor === round)) return false;
+  const tried = ask ? ask.tried.concat(ask.to) : [];
+  const next = room.members.filter((m) => can(m) && !tried.includes(m.id))
+    .sort((a, b) => (b.id === room.host) - (a.id === room.host) || a.joined - b.joined)[0];
+  room.askedFor = next ? "" : round;
+  room.ask = next ? { id: room.nextQid++, to: next.id, until: now + LIMITS.askMs, seeds, tried } : null;
+  return !!(next || ask);
+}
+
 function cleanContext(room, ctx, by) {
   if (!ctx || typeof ctx !== "object") return null;
   const tracks = (Array.isArray(ctx.tracks) ? ctx.tracks : [])
     .slice(0, LIMITS.context)
-    .map(cleanTrack)
+    .map(cleanAny)
     .filter(Boolean)
     .map((t) => ({ ...t, qid: room.nextQid++, by }));
   if (!tracks.length) return null;
@@ -238,6 +306,10 @@ function removeMember(room, id, now) {
   if (room.host === id) pickHost(room);
   const theirs = (t) => !!t && t.by === id && isFileUri(t.uri);
   room.queue = room.queue.filter((t) => !theirs(t));
+  if (room.context) {
+    room.context.tracks = room.context.tracks.filter((t) => !theirs(t));
+    if (!room.context.tracks.length) room.context = null;
+  }
   room.history = room.history.filter((t) => !theirs(t));
   if (theirs(room.now)) { room.now = null; advance(room, now); }
   checkWait(room, now);
@@ -263,6 +335,8 @@ export function join(room, hello, now) {
   m.online = true;
   m.offlineAt = 0;
   if (!room.host || !room.members.some((x) => x.id === room.host)) room.host = m.id;
+  room.askedFor = ""; // someone new to ask for similar songs
+  plan(room, now);
   room.seq++;
   touch(room, now);
   return { member: m };
@@ -275,6 +349,7 @@ export function setOffline(room, id, now) {
   m.online = false;
   m.offlineAt = now;
   checkWait(room, now); // nobody waits for someone who's gone
+  plan(room, now);
   room.seq++;
   return true;
 }
@@ -305,6 +380,7 @@ export function apply(room, memberId, msg, now) {
       }
       if (msg.next === true) room.queue.unshift(...items);
       else room.queue.push(...items);
+      dropAuto(room);
       out.lists = true;
       out.added = items.length;
       out.dropped = tracks.length - items.length;
@@ -321,10 +397,20 @@ export function apply(room, memberId, msg, now) {
         out.lists = true;
         break;
       }
-      const i = room.queue.findIndex((t) => t.qid === msg.qid);
+      const is = (t) => t.qid === msg.qid;
+      if (room.now && is(room.now) && room.now.by === me.id && isFileUri(room.now.uri)) {
+        // Their own file that's on can't be played any more: on with the next.
+        room.now = null;
+        advance(room, now);
+        out.lists = true;
+        break;
+      }
+      const list = room.queue.some(is) ? room.queue : room.context ? room.context.tracks : [];
+      const i = list.findIndex(is);
       if (i < 0) return err("gone");
-      if (!control && room.queue[i].by !== me.id) return err("not_allowed");
-      room.queue.splice(i, 1);
+      if (!control && list[i].by !== me.id) return err("not_allowed");
+      list.splice(i, 1);
+      if (room.context && !room.context.tracks.length) room.context = null;
       out.lists = true;
       break;
     }
@@ -340,6 +426,7 @@ export function apply(room, memberId, msg, now) {
       if (!isHost) return err("host_only");
       room.queue = [];
       room.context = null;
+      dropAuto(room);
       out.lists = true;
       break;
     }
@@ -363,6 +450,7 @@ export function apply(room, memberId, msg, now) {
         track = { ...t, qid: room.nextQid++, by: me.id };
       }
       if (has(msg, "context")) room.context = cleanContext(room, msg.context, me.id);
+      dropAuto(room);
       startTrack(room, track, now);
       // Someone who was already listening when the lobby started: go on from there.
       const from = Number(msg.pos);
@@ -403,7 +491,7 @@ export function apply(room, memberId, msg, now) {
     }
     case "next": {
       if (!control) return err("not_allowed");
-      if (!room.now && !room.queue.length && !room.context) { out.changed = false; break; }
+      if (!room.now && !room.queue.length && !room.context && !autoOf(room).length) { out.changed = false; break; }
       advance(room, now);
       out.lists = true;
       break;
@@ -422,15 +510,35 @@ export function apply(room, memberId, msg, now) {
       break;
     }
     case "duration": { // a listener tells us the real length of what's on
-      const d = Number(msg.duration);
-      if (!room.now || room.now.qid !== msg.qid || room.now.duration || !(d >= 1000 && d < LIMITS.maxDuration)) { out.changed = false; break; }
-      room.now.duration = Math.round(d);
+      const d = Number(msg.duration), t = room.now;
+      if (!t || t.qid !== msg.qid || !(d >= 1000 && d < LIMITS.maxDuration)) { out.changed = false; break; }
+      // Only a file's owner corrects a length that's there already.
+      if (t.duration && (t.duration === Math.round(d) || !(isFileUri(t.uri) && t.by === me.id))) { out.changed = false; break; }
+      t.duration = Math.round(d);
+      break;
+    }
+    case "suggest": { // similar songs, from the listener who was asked for them
+      const ask = room.ask;
+      if (!ask || ask.id !== msg.id || ask.to !== me.id) { out.changed = false; break; }
+      const auto = autoOf(room), played = playedOf(room);
+      const coming = [room.now, ...upNext(room), ...auto].filter(Boolean).map(songId);
+      const songs = (Array.isArray(msg.tracks) ? msg.tracks : []).slice(0, LIMITS.add).map((t) => cleanTrack(t)).filter(Boolean);
+      const without = (ids) => { const no = new Set(ids); return songs.filter((t) => !no.has(songId(t)) && no.add(songId(t))); };
+      let fresh = without([...played, ...coming]);
+      if (!fresh.length) fresh = without([...played.slice(-15), ...coming]); // all of them were on before: better again than silence
+      if (!fresh.length) { ask.until = 0; break; } // plan() asks the next one
+      auto.push(...fresh.slice(0, LIMITS.auto - auto.length).map((t) => ({ ...t, qid: room.nextQid++, by: "", auto: true })));
+      room.ask = null;
+      room.askedFor = roundOf(room);
+      if (!room.now) advance(room, now); // the songs had run out already
+      out.lists = true;
       break;
     }
     case "setting": {
       if (!isHost) return err("host_only");
-      if (msg.key !== "guestsControl") return err("bad_request");
-      room.settings.guestsControl = !!msg.value;
+      if (msg.key !== "guestsControl" && msg.key !== "autoplay") return err("bad_request");
+      room.settings[msg.key] = !!msg.value;
+      if (msg.key === "autoplay") { dropAuto(room); out.lists = true; }
       break;
     }
     case "kick": {
@@ -470,6 +578,7 @@ export function apply(room, memberId, msg, now) {
   }
   if (out.lists) pruneGroups(room);
   if (out.changed) {
+    plan(room, now);
     room.seq++;
     touch(room, now);
   }
@@ -489,6 +598,7 @@ export function tick(room, now) {
   for (const m of room.members.slice()) {
     if (!m.online && now - (m.offlineAt || now) >= LIMITS.graceMs) { removeMember(room, m.id, now); out.changed = out.lists = true; }
   }
+  if (plan(room, now)) out.changed = true;
   if (out.changed) {
     room.seq++;
     if (room.members.some((m) => m.online)) touch(room, now);
@@ -502,6 +612,7 @@ export function nextWake(room, now) {
   const t = [room.touched + LIMITS.idleMs];
   if (room.now && !room.play.paused && room.now.duration) t.push(room.play.at + (room.now.duration - room.play.pos) + 150);
   if (room.wait) t.push(room.wait.until + 20);
+  if (room.ask) t.push(room.ask.until + 20);
   for (const m of room.members) if (!m.online) t.push((m.offlineAt || now) + LIMITS.graceMs + 50);
   return Math.max(now + 50, Math.min(...t));
 }
@@ -552,9 +663,10 @@ export function relayHead(room, from, head) {
 }
 
 const CONTEXT_PREVIEW = 25;
+const AUTO_PREVIEW = 5;
 
 // What listeners get. Keys and the ban list never leave the server; the
-// queue and the "next from" list only when they changed.
+// queue and the lists after it only when they changed.
 export function publicState(room, lists) {
   const s = {
     code: room.code,
@@ -565,6 +677,7 @@ export function publicState(room, lists) {
     now: room.now,
     play: { ...room.play },
     wait: room.wait ? { qid: room.wait.qid, until: room.wait.until, ready: room.wait.ready.slice() } : null,
+    ask: room.ask ? { id: room.ask.id, to: room.ask.to, seeds: room.ask.seeds } : null,
     history: room.history.length,
     lists: !!lists,
   };
@@ -574,6 +687,7 @@ export function publicState(room, lists) {
     s.context = room.context
       ? { uri: room.context.uri, name: room.context.name, by: room.context.by, total: room.context.tracks.length, tracks: room.context.tracks.slice(0, CONTEXT_PREVIEW) }
       : null;
+    s.auto = autoOf(room).slice(0, AUTO_PREVIEW);
   }
   return s;
 }

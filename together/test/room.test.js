@@ -322,7 +322,7 @@ function fileLobby(t0 = 1_000_000) {
 
 test("files: only where allowed, with a size, never with an image", () => {
   const f = fileTrack(1);
-  assert.equal(cleanTrack(f), null); // a "next from" list never holds files
+  assert.equal(cleanTrack(f), null); // similar songs are never files
   const t = cleanTrack(f, true);
   assert.equal(t.uri, f.uri);
   assert.equal(t.image, "");
@@ -472,4 +472,199 @@ test("files: only the owner sends pieces, and only to people in the lobby", () =
   assert.equal(relayHead(room, a, { fid, to: [b], seq: -1, of: 3, size: 10 }), null);
   assert.equal(relayHead(room, a, { fid, to: [b], seq: 0, of: 3, size: LIMITS.fileBytes + 1 }), null);
   assert.equal(relayHead(room, a, { fid, to: "m2", seq: 0, of: 3, size: 10 }), null);
+});
+
+test("files: listeners with version 2 play files too, so they're waited for", () => {
+  const t0 = 1_000_000;
+  const room = createRoom("7K2P9X", t0);
+  const a = join(room, { key: KEY_A, name: "Alice", v: PROTOCOL }, t0).member.id;
+  const b = join(room, { key: KEY_B, name: "Bob", v: 2 }, t0).member.id;
+  apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100);
+  apply(room, a, { type: "ready", qid: room.now.qid }, t0 + 200);
+  assert.ok(room.wait);
+  apply(room, b, { type: "ready", qid: room.now.qid }, t0 + 300);
+  assert.equal(room.wait, null);
+});
+
+test("files: the songs after a clicked one can be files, and belong to who clicked", () => {
+  const { room, a, b, t0 } = fileLobby();
+  const tracks = [fileTrack(2), track(1), fileTrack(3)];
+  apply(room, a, { type: "play", track: fileTrack(1), context: { uri: "spotify:local-files", name: "Local Files", tracks } }, t0 + 100);
+  assert.equal(room.context.name, "Local Files");
+  assert.equal(room.context.tracks.length, 3);
+  assert.equal(fileOwner(room, fileIdOf(fileTrack(3).uri)), a);
+  // One of them can go: by whoever added it, or whoever controls playback.
+  apply(room, a, { type: "setting", key: "guestsControl", value: false }, t0 + 200);
+  const qid = room.context.tracks[0].qid;
+  assert.deepEqual(apply(room, b, { type: "remove", qid }, t0 + 300), { error: "not_allowed" });
+  assert.equal(apply(room, a, { type: "remove", qid }, t0 + 400).lists, true);
+  assert.deepEqual(room.context.tracks.map((t) => t.name), ["Song 1", "Clip 3"]);
+  // They leave with their owner.
+  apply(room, a, { type: "leave" }, t0 + 500);
+  assert.equal(room.now.name, "Song 1");
+  assert.equal(room.context, null);
+});
+
+test("files: their owner corrects the length and takes off one that can't be played", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "setting", key: "guestsControl", value: false }, t0);
+  apply(room, b, { type: "add", tracks: [fileTrack(1), track(1)] }, t0 + 100);
+  const qid = room.now.qid;
+  assert.equal(apply(room, a, { type: "duration", qid, duration: 5_000 }, t0 + 200).changed, false); // not Alice's file
+  assert.equal(apply(room, b, { type: "duration", qid, duration: 179_400.4 }, t0 + 200).changed, true);
+  assert.equal(room.now.duration, 179_400);
+  assert.equal(apply(room, b, { type: "duration", qid, duration: 179_400 }, t0 + 200).changed, false);
+  assert.deepEqual(apply(room, a, { type: "remove", qid }, t0 + 300), { error: "gone" }); // only its owner
+  assert.equal(apply(room, b, { type: "remove", qid }, t0 + 300).lists, true); // though guests can't skip
+  assert.equal(room.now.name, "Song 1");
+  assert.equal(room.history.length, 0);
+  assert.deepEqual(apply(room, b, { type: "remove", qid: room.now.qid }, t0 + 400), { error: "gone" }); // songs are skipped, not removed
+  assert.equal(apply(room, b, { type: "duration", qid: room.now.qid, duration: 9_000 }, t0 + 400).changed, false);
+});
+
+/* ---- similar songs, when nobody picked anything more ---- */
+
+const similar = (from, n) => Array.from({ length: n }, (_, i) => track(from + i));
+
+test("autoplay: with few songs left the host is asked, and what they find plays after everything else", () => {
+  const { room, a, b, t0 } = fileLobby();
+  assert.equal(room.ask, null); // nothing was on yet: nothing to go by
+  apply(room, b, { type: "play", track: track(1) }, t0 + 100);
+  const ask = room.ask;
+  assert.equal(ask.to, a);
+  assert.deepEqual(ask.seeds, [{ uri: track(1).uri, name: "Song 1", artists: "Artist" }]);
+  assert.deepEqual(publicState(room, false).ask, { id: ask.id, to: a, seeds: ask.seeds });
+  assert.equal(apply(room, b, { type: "suggest", id: ask.id, tracks: similar(50, 5) }, t0 + 200).changed, false); // Bob wasn't asked
+  assert.equal(apply(room, a, { type: "suggest", id: ask.id + 1, tracks: similar(50, 5) }, t0 + 200).changed, false);
+  const r = apply(room, a, { type: "suggest", id: ask.id, tracks: [track(1), ...similar(50, 60), track(50), fileTrack(9), { uri: "nope" }] }, t0 + 300);
+  assert.equal(r.lists, true);
+  assert.equal(room.ask, null);
+  assert.equal(room.auto.length, LIMITS.auto);
+  assert.equal(room.auto[0].uri, track(50).uri); // not the song that's on, no doubles, no files
+  assert.equal(room.auto.every((t) => t.auto && t.by === "" && t.qid), true);
+  assert.equal(publicState(room, true).auto.length, 5);
+  assert.equal(publicState(room, false).auto, undefined);
+  tick(room, t0 + 100 + 200_000);
+  assert.equal(room.now.uri, track(50).uri);
+  assert.equal(room.play.paused, false);
+  assert.equal(room.auto.length, LIMITS.auto - 1);
+  // Songs people pick come first.
+  apply(room, b, { type: "add", tracks: [track(2)] }, t0 + 200_200);
+  apply(room, b, { type: "next" }, t0 + 200_300);
+  assert.equal(room.now.uri, track(2).uri);
+});
+
+test("autoplay: nobody is asked while enough songs are left", () => {
+  const { room, a, t0 } = fileLobby();
+  apply(room, a, { type: "play", track: track(1), context: { name: "List", tracks: [track(2), track(3), track(4)] } }, t0);
+  assert.equal(room.ask, null);
+  apply(room, a, { type: "next" }, t0 + 1000);
+  assert.equal(room.context.tracks.length, 2);
+  assert.deepEqual(room.ask.seeds.map((s) => s.name), ["Song 4", "Song 3", "Song 2"]); // what comes last, first
+});
+
+test("autoplay: whoever finds nothing, takes too long or goes passes it on", () => {
+  const t0 = 1_000_000;
+  const room = createRoom("7K2P9X", t0);
+  const [a, b, c, old] = [["a", 3], ["b", 3], ["c", 3], ["d", 2]].map(([k, v], i) => join(room, { key: k.repeat(20), name: k, v }, t0 + i).member.id);
+  apply(room, a, { type: "host", member: b }, t0 + 50);
+  apply(room, a, { type: "play", track: track(1) }, t0 + 100);
+  assert.equal(room.ask.to, b); // the host first
+  assert.equal(apply(room, b, { type: "suggest", id: room.ask.id, tracks: [] }, t0 + 200).changed, true);
+  assert.equal(room.ask.to, a); // then by age
+  assert.equal(nextWake(room, t0 + 300), t0 + 200 + LIMITS.askMs + 20);
+  assert.equal(tick(room, t0 + 200 + LIMITS.askMs - 1).changed, false);
+  assert.equal(tick(room, t0 + 200 + LIMITS.askMs).changed, true);
+  assert.equal(room.ask.to, c);
+  setOffline(room, c, t0 + 30_000);
+  assert.equal(room.ask, null); // version 2 can't look for songs: that was everyone
+  assert.ok(old);
+  assert.equal(tick(room, t0 + 31_000).changed, false); // no endless asking
+  // The next song is a new chance, and so is someone who (re)joins.
+  tick(room, t0 + 100 + 200_000);
+  assert.equal(room.now, null);
+  assert.equal(room.ask.to, b);
+  for (const id of [b, a]) apply(room, id, { type: "suggest", id: room.ask.id, tracks: "junk" }, t0 + 200_200);
+  assert.equal(room.ask, null);
+  join(room, { key: "c".repeat(20), name: "c", v: 3 }, t0 + 200_300);
+  assert.equal(room.ask.to, b);
+});
+
+test("autoplay: a lobby that ran out of songs goes on once some are found", () => {
+  const { room, a, t0 } = fileLobby();
+  apply(room, a, { type: "play", track: track(1, 5000) }, t0);
+  tick(room, t0 + 5000);
+  assert.equal(room.now, null);
+  assert.equal(room.play.paused, true);
+  const id = room.ask.id;
+  const r = apply(room, a, { type: "suggest", id, tracks: similar(50, 8) }, t0 + 6000);
+  assert.equal(r.lists, true);
+  assert.equal(room.now.uri, track(50).uri);
+  assert.deepEqual(room.play, { paused: false, pos: 0, at: t0 + 6000 });
+  assert.equal(room.auto.length, 7);
+});
+
+test("autoplay: a new pick drops what was lined up and is what the next ones go by", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "play", track: track(1) }, t0);
+  apply(room, a, { type: "suggest", id: room.ask.id, tracks: similar(50, 8) }, t0 + 100);
+  assert.equal(room.auto.length, 8);
+  assert.equal(room.ask, null);
+  apply(room, b, { type: "add", tracks: [track(2)] }, t0 + 200);
+  assert.equal(room.auto.length, 0);
+  assert.equal(room.ask.seeds[0].name, "Song 2");
+  const late = room.ask.id;
+  apply(room, b, { type: "play", track: fileTrack(1) }, t0 + 300); // "Song 2" still comes last
+  assert.notEqual(room.ask.id, late);
+  assert.equal(apply(room, a, { type: "suggest", id: late, tracks: similar(50, 8) }, t0 + 400).changed, false); // too late
+  apply(room, a, { type: "clear" }, t0 + 500);
+  assert.deepEqual(room.ask.seeds[0], { uri: fileTrack(1).uri, name: "Clip 1", artists: fileTrack(1).artists });
+});
+
+test("autoplay: songs that were just on don't come again, unless there's nothing else", () => {
+  const { room, a, t0 } = fileLobby();
+  let now = t0;
+  const give = (tracks) => apply(room, a, { type: "suggest", id: room.ask.id, tracks }, ++now);
+  const next = () => apply(room, a, { type: "next" }, ++now);
+  apply(room, a, { type: "play", track: track(1) }, now);
+  give(similar(50, 4));
+  next(); // 50 is on, 51 to 53 are left
+  assert.equal(room.ask, null);
+  next();
+  assert.equal(room.auto.length, 2);
+  assert.equal(room.ask.seeds[0].uri, track(51).uri); // now by a similar song: fresh ones, and close enough
+  give([...similar(50, 4), track(1), track(60), track(61)]);
+  assert.deepEqual(room.auto.map((t) => t.uri), [52, 53, 60, 61].map((n) => track(n).uri));
+  // Few came back: the next song is soon enough to ask again.
+  for (let i = 0; i < 20; i++) { if (room.ask) give(similar(100 + i * 10, 10)); next(); }
+  while (!room.ask) next();
+  while (room.auto.length) room.auto.pop();
+  give([track(1), track(50), room.now]); // all of them were on before, a while ago
+  assert.deepEqual(room.auto.map((t) => t.uri), [track(1).uri, track(50).uri]);
+  assert.ok(room.played.length <= LIMITS.played);
+});
+
+test("autoplay: the host can switch it off; lobbies from an older server have it on", () => {
+  const { room, a, b, t0 } = fileLobby();
+  apply(room, a, { type: "play", track: track(1, 5000) }, t0);
+  apply(room, a, { type: "suggest", id: room.ask.id, tracks: similar(50, 8) }, t0 + 100);
+  assert.deepEqual(apply(room, b, { type: "setting", key: "autoplay", value: false }, t0 + 200), { error: "host_only" });
+  assert.equal(apply(room, a, { type: "setting", key: "autoplay", value: false }, t0 + 200).lists, true);
+  assert.equal(room.auto.length, 0);
+  assert.equal(room.ask, null);
+  assert.equal(publicState(room, false).settings.autoplay, false);
+  tick(room, t0 + 5000);
+  assert.equal(room.now, null);
+  assert.equal(room.ask, null);
+  apply(room, a, { type: "setting", key: "autoplay", value: true }, t0 + 6000);
+  assert.equal(room.ask.to, a);
+  // Saved before similar songs existed: no fields for them.
+  const old = createRoom("7K2P9X", t0);
+  for (const k of ["auto", "ask", "played"]) delete old[k];
+  delete old.settings.autoplay;
+  const m = join(old, { key: KEY_A, name: "Alice", v: PROTOCOL }, t0).member.id;
+  apply(old, m, { type: "add", tracks: [track(1)] }, t0 + 100);
+  assert.equal(old.ask.to, m);
+  apply(old, m, { type: "suggest", id: old.ask.id, tracks: similar(50, 3) }, t0 + 200);
+  assert.deepEqual(publicState(old, true).auto.map((t) => t.name), ["Song 50", "Song 51", "Song 52"]);
 });

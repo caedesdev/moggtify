@@ -1641,13 +1641,14 @@
     timer: 0,
     sig: "",
 
-    async bridge(path, post, body) {
+    // Asks the helper. It answers with JSON, or with the bytes of a file.
+    async bridge(path, post, body, ms = 3500) {
       if (!BRIDGE) throw new Error("no helper");
       const ports = this.port ? [this.port] : (Array.isArray(BRIDGE.ports) && BRIDGE.ports.length ? BRIDGE.ports : [47861]);
-      let last = null;
+      let last = null, no = null;
       for (const p of ports) {
         const ctl = typeof AbortController === "function" ? new AbortController() : null;
-        const t = setTimeout(() => ctl && ctl.abort(), 3500);
+        const t = setTimeout(() => ctl && ctl.abort(), ms);
         try {
           const headers = { "X-Moggtify-Token": BRIDGE.token };
           if (body) headers["Content-Type"] = "application/json";
@@ -1656,15 +1657,19 @@
             cache: "no-store", signal: ctl ? ctl.signal : undefined,
           });
           if (!res.ok) throw new Error("HTTP " + res.status);
-          const j = await res.json();
+          const file = /^audio\//i.test(res.headers.get("Content-Type") || "");
+          const j = file ? await res.blob() : await res.json();
           this.port = p;
+          if (file) return j;
           if (j && j.status) this.st = j.status;
           this.via = "bridge";
           this.misses = 0;
-          if (j && j.ok === false) throw new Error(j.error || "The Moggtify helper said no.");
-          return j;
+          if (!j || j.ok !== false) return j;
+          no = new Error(j.error || "The Moggtify helper said no."); // it's there, and that's its answer
+          break;
         } catch (e) { last = e; } finally { clearTimeout(t); }
       }
+      if (no) throw no;
       this.port = 0;
       throw last || new Error("unreachable");
     },
@@ -2997,6 +3002,12 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
       info: () => Updates.info(),
       check: () => Updates.check(),
       install: () => Updates.update(),
+    },
+    // Songs from Spotify's Local Files, read by the helper: a page can't.
+    helper: {
+      // [{ uri, path }] -> [{ size, type } or { error }]
+      files: async (list) => { const r = await Updates.bridge("/v1/files", true, { files: list }, 8000); return (r && r.files) || []; },
+      read: (ref) => Updates.bridge("/v1/file", true, ref, 30000), // the file as a Blob
     },
     // Configs: export the current setup, or read one (validated, not applied).
     config: {

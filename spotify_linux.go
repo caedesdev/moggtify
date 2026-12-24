@@ -50,6 +50,9 @@ func currentSpotify() spotifyInstall {
 func spotifyDir() string { return currentSpotify().Dir }
 func spotifyExe() string { return filepath.Join(spotifyDir(), "spotify") }
 
+// spotifyDataDir holds what Spotify remembers: prefs and Users/.
+func spotifyDataDir() string { return filepath.Dir(currentSpotify().Prefs) }
+
 // spotifyVersion comes from the prefs file: Spotify notes the version it
 // last started with.
 func spotifyVersion() string {

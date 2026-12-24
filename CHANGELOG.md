@@ -2,6 +2,14 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.9.0
+
+- Listen together: the music doesn't stop any more. When the queue is empty, the lobby goes on with similar songs from Spotify's song radio. The host can switch that off on the Together tab.
+- Spotify's Local Files work in a lobby. Right-click the folder or a song in it and choose **Add to lobby**, or click a song to play it for everyone.
+- Big WAV and FLAC files reach the others much faster: Moggtify makes them smaller for the trip, and they may now have up to 100 MB. You keep hearing the original.
+- When you leave a lobby, its song stops for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the Together tab says so and has a button to end that.
+- Fixed: after clicking something that can't be played, the next song you picked could take up to 12 seconds to start for you.
+
 ## 1.8.0
 
 - Listen together: play audio files from your PC for everyone in the lobby. Click **Add a file** under *Up next*, or drop MP3, M4A, OGG, WAV or FLAC files (up to 40 MB each) on the Together tab. Title and artist come from the file's tags or name.

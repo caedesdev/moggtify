@@ -18,7 +18,7 @@ import {
   publicState, readPiece, relayHead, setOffline, tick,
 } from "./room.js";
 
-const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files"] };
+const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files", "autoplay"] };
 const MAX_MESSAGE = 64 * 1024;
 const FILE_BYTES_PER_HOUR = 4 * 1024 ** 3; // passed on per lobby, all listeners together
 
@@ -82,20 +82,21 @@ export class Lobby extends DurableObject {
   }
 
   async load() {
-    const got = await this.ctx.storage.get(["room", "queue", "context"]);
+    const got = await this.ctx.storage.get(["room", "queue", "context", "auto"]);
     const room = got.get("room");
     if (!room) return null;
     room.queue = got.get("queue") || [];
     room.context = got.get("context") || null;
+    room.auto = got.get("auto") || [];
     return room;
   }
 
-  // The queue and the "next from" list are stored on their own, and only
+  // The queue and the lists after it are stored on their own, and only
   // written when they changed.
   async save(lists) {
-    const { queue, context, ...rest } = this.room;
+    const { queue, context, auto, ...rest } = this.room;
     const entries = { room: rest };
-    if (lists) { entries.queue = queue; entries.context = context; }
+    if (lists) { entries.queue = queue; entries.context = context; entries.auto = auto || []; }
     await this.ctx.storage.put(entries);
     await this.ctx.storage.setAlarm(nextWake(this.room, Date.now()));
   }

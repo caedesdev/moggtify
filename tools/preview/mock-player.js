@@ -5,10 +5,14 @@
  *   ?lobby=local    use the lobby server from `wrangler dev` (ws://127.0.0.1:8787)
  *   ?ads=60         an ad (5 s) at the next song change once 60 s have played
  *   ?blocked=3      song 3 can't be played here
+ *   ?radio=off      no song radio, so similar songs come from the artists
+ *   ?helper=off     Moggtify's helper isn't running: Local Files can't be read
+ *   ?device=Laptop  Spotify plays on another computer
+ *   ?jam=Max        you're in a Spotify Jam with Max
  * PlayerAPI has the real method names, so Moggtify can steer it the way it
- * steers Spotify. The left sidebar becomes two clickable playlists; right-click
- * a playlist or song for Spotify's "Add to queue" and items extensions
- * registered with Spicetify.ContextMenu.
+ * steers Spotify. The left sidebar becomes two clickable playlists and Local
+ * Files; right-click a list or song for Spotify's "Add to queue" and items
+ * extensions registered with Spicetify.ContextMenu.
  */
 (function () {
   const q = new URLSearchParams(location.search);
@@ -37,16 +41,50 @@
     ["Paper Planes", "Sora Vale", 27000], ["Golden Hour", "Kite Club", 35000], ["Static Hearts", "Lumen", 29000],
     ["Lowlight", "Juno Park", 41000], ["Satellite", "Kite Club", 33000], ["Tidal", "Sora Vale", 36000],
     ["Overdrive", "The Moggers", 30000], ["Echo Park", "Juno Park", 39000], ["Afterglow", "Lumen", 34000],
+    // Only the radio and the artists' pages know these.
+    ["Night Bus", "Nova Lane", 32000], ["Glass City", "Nova Lane", 28000], ["Low Battery", "Ferro", 37000],
+    ["Slow Motion", "Ferro", 33000], ["Rooftops", "Mina Sol", 30000], ["Parallel", "Mina Sol", 35000],
+    ["Dial Tone", "Nova Lane", 29000], ["Blue Hour", "Ferro", 31000], ["Ghost Notes", "Mina Sol", 36000],
+    ["Runaway Lights", "Nova Lane", 34000], ["Undertow", "Ferro", 38000], ["Last Train", "Mina Sol", 27000],
   ].map(([name, artist, ms], i) => ({
     type: "track", uri: "spotify:track:" + id22(i + 1), uid: "row" + (i + 1), name,
     artists: [{ name: artist }], album: { name: "Mock", images: [] }, duration: { milliseconds: ms }, isPlayable: true,
   }));
-  const BY_URI = Object.fromEntries(SONGS.map((s) => [s.uri, s]));
+  const KNOWN = SONGS.slice(0, 12); // what your playlists have
+  const ARTISTS = Array.from(new Set(SONGS.map((s) => s.artists[0].name)));
+  const artistUri = (name) => "spotify:artist:" + id22(60 + ARTISTS.indexOf(name));
+
+  // Local Files: sounds made up here. The stand-in for Moggtify's helper reads them.
+  const enc = (v) => encodeURIComponent(v).replace(/%20/g, "+");
+  const LOCAL = [["Kitchen Session", "Demo Tapes", "Alice", 21, 330], ["1766000000000_My_first_beat", "", "", 14, 220], ["Voice Memo", "", "", 9, 440], ["Broken File", "", "", 12, 0]]
+    .map(([name, album, artist, sec, hz], i) => ({
+      type: "track", uri: "spotify:local:" + [artist, album, name, sec].map((v) => enc(String(v))).join(":"), uid: "loc" + (i + 1), name,
+      artists: [{ name: artist }], album: { name: album, images: [] }, duration: { milliseconds: sec * 1000 }, isLocal: true, isPlayable: true, hz, sec: sec + 0.4,
+    }));
+  function wav(hz, sec) {
+    const rate = 44100, n = Math.round(rate * sec), b = new DataView(new ArrayBuffer(44 + n * 4));
+    const text = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+    text(0, "RIFF"); b.setUint32(4, 36 + n * 4, true); text(8, "WAVEfmt "); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 2, true);
+    b.setUint32(24, rate, true); b.setUint32(28, rate * 4, true); b.setUint16(32, 4, true); b.setUint16(34, 16, true); text(36, "data"); b.setUint32(40, n * 4, true);
+    for (let i = 0; i < n; i++) { const v = Math.sin(2 * Math.PI * hz * i / rate) * 6000 * (i % rate < rate / 2 ? 1 : 0.3); b.setInt16(44 + i * 4, v, true); b.setInt16(46 + i * 4, v, true); }
+    return new Blob([b.buffer], { type: "audio/wav" });
+  }
+  const sounds = new Map();
+  const sound = (uri) => { const t = LOCAL.find((x) => x.uri === uri); if (!t || !t.hz) return null; if (!sounds.has(uri)) sounds.set(uri, wav(t.hz, t.sec)); return sounds.get(uri); };
+  const helperOn = () => { if (q.get("helper") === "off") throw new Error("mock: no helper"); };
+  window.__mockHelper = {
+    async files(list) { await sleep(40); helperOn(); return list.map((f) => { const b = sound(f.uri); return b ? { size: b.size, type: b.type } : { error: "the file isn't there any more" }; }); },
+    async read(f) { await sleep(120); helperOn(); const b = sound(f.uri); if (!b) throw new Error("not found"); return b; },
+  };
+
+  const BY_URI = Object.fromEntries([...SONGS, ...LOCAL].map((s) => [s.uri, s]));
   const blocked = q.get("blocked") ? "spotify:track:" + id22(Number(q.get("blocked"))) : "";
   const PLAYLISTS = {
-    ["spotify:playlist:" + id22(90)]: { name: "Moggers Mix", items: SONGS.slice(0, 8) },
-    ["spotify:playlist:" + id22(91)]: { name: "Late Night", items: SONGS.slice(6) },
+    ["spotify:playlist:" + id22(90)]: { name: "Moggers Mix", items: KNOWN.slice(0, 8) },
+    ["spotify:playlist:" + id22(91)]: { name: "Late Night", items: KNOWN.slice(6) },
   };
+  const LOCAL_FILES = "spotify:collection:local-files";
+  const RADIO = "spotify:playlist:" + id22(95); // what "Go to song radio" would open
   const AD = { type: "ad", uri: "spotify:ad:" + id22(99), name: "Advertisement", artists: [{ name: "Spotify" }], duration: { milliseconds: 5000 }, metadata: { is_advertisement: "true" } };
 
   const S = window.Spicetify;
@@ -111,7 +149,7 @@
       const s = this._s;
       let next = s.queue.shift();
       if (!next && s.idx >= 0 && s.idx + 1 < s.list.length) next = s.list[++s.idx];
-      if (!next) { s.list = []; s.idx = -1; next = SONGS[Math.floor(Math.random() * SONGS.length)]; console.log("[mock] autoplay", next.name); }
+      if (!next) { s.list = []; s.idx = -1; next = KNOWN[Math.floor(Math.random() * KNOWN.length)]; console.log("[mock] autoplay", next.name); }
       this._load(next, 0, false);
     }
     async play(ctx, origins, opts = {}) {
@@ -121,8 +159,8 @@
       const uri = ctx && ctx.uri;
       let list = [], idx = 0;
       if (BY_URI[uri]) list = [BY_URI[uri]];
-      else if (PLAYLISTS[uri]) {
-        list = PLAYLISTS[uri].items;
+      else if (PLAYLISTS[uri] || uri === LOCAL_FILES) {
+        list = uri === LOCAL_FILES ? LOCAL : PLAYLISTS[uri].items;
         const sk = opts.skipTo || {};
         idx = Math.max(0, list.findIndex((t) => (sk.uid ? t.uid === sk.uid : t.uri === sk.uri)));
       } else throw new Error("mock: can't play " + uri);
@@ -156,27 +194,81 @@
   }
   const api = new PlayerAPI();
 
+  // Spotify's request builder, for the one address Moggtify asks: a song's radio.
+  const RequestBuilder = {
+    build() {
+      let path = "";
+      const r = {
+        withHost: () => r, withPath: (p) => { path = p; return r; }, withQueryParameters: () => r, withoutMarket: () => r, withEndpointIdentifier: () => r,
+        async send() {
+          await sleep(120);
+          console.log("[mock] radio", path);
+          if (q.get("radio") === "off" || !BY_URI[path.replace("/seed_to_playlist/", "")]) throw new Error("mock: no radio");
+          return { status: 200, body: { total: 1, mediaItems: [{ uri: RADIO }] } };
+        },
+      };
+      return r;
+    },
+  };
+  // Where Spotify plays, and with whom.
+  const HERE = { id: "here", name: "This computer", type: "computer", isLocal: true };
+  let device = q.get("device") ? { id: "there", name: q.get("device"), type: "computer", isLocal: false } : HERE;
+  let jam = q.get("jam") ? { active: true, sessionId: "jam1", isSessionOwner: false, sessionMembers: [{ id: "1", displayName: who || "You", isCurrentUser: true }, { id: "2", displayName: q.get("jam"), isCurrentUser: false }] } : null;
+
   Object.assign(S.Platform, {
+    RequestBuilder,
+    ConnectAPI: {
+      getState: () => ({ connectionStatus: "connected", activeDevice: device, devices: device === HERE ? [HERE] : [HERE, device] }),
+      async transferPlayback(id) { api.calls.push(["transferPlayback", id]); if (id === HERE.id) device = HERE; },
+    },
+    SocialConnectAPI: {
+      getCurrentSession: () => jam,
+      async leaveSession() { api.calls.push(["leaveSession"]); jam = null; return true; },
+      async deleteSession() { api.calls.push(["deleteSession"]); jam = null; return true; },
+    },
+    LocalFilesAPI: {
+      async getTracks() { await sleep(30); return LOCAL.map((t) => ({ ...t })); },
+      async getTracksByUri(uris) { return Object.fromEntries(uris.filter((u) => BY_URI[u]).map((u) => [u, BY_URI[u]])); },
+      _client: { async getLocalFilePath({ uri }) { await sleep(10); return { filePath: "C:\\Music\\" + (BY_URI[uri] || {}).name + ".wav" }; } },
+    },
     PlayerAPI: api,
     UserAPI: { async getUser() { await sleep(30); return { displayName: who || "You", username: (who || "you").toLowerCase(), images: [] }; } },
     PlaylistAPI: {
       async getContents(uri, { offset = 0, limit = 100 } = {}) {
         await sleep(40);
-        const pl = PLAYLISTS[uri];
+        const pl = uri === RADIO ? { items: [...KNOWN.slice(0, 5), ...SONGS.slice(12)] } : PLAYLISTS[uri];
         if (!pl) throw new Error("no such playlist");
         return { items: pl.items.slice(offset, offset + limit).map((t) => JSON.parse(JSON.stringify(t))), totalLength: pl.items.length, offset, limit };
       },
       async getMetadata(uri) { return { name: (PLAYLISTS[uri] || {}).name || "" }; },
     },
-    LibraryAPI: { async getTracks({ offset = 0, limit = 50 } = {}) { const items = SONGS.slice(2, 10); return { items: items.slice(offset, offset + limit), totalLength: items.length }; } },
+    LibraryAPI: { async getTracks({ offset = 0, limit = 50 } = {}) { const items = KNOWN.slice(2, 10); return { items: items.slice(offset, offset + limit), totalLength: items.length }; } },
   });
-  const gqlTrack = (t) => ({ __typename: "Track", uri: t.uri, name: t.name, duration: { totalMilliseconds: t.duration.milliseconds }, artists: { items: t.artists.map((a) => ({ profile: { name: a.name } })) }, albumOfTrack: { coverArt: { sources: [] } } });
+  const gqlTrack = (t) => ({ __typename: "Track", uri: t.uri, name: t.name, duration: { totalMilliseconds: t.duration.milliseconds }, artists: { items: t.artists.map((a) => ({ uri: artistUri(a.name), profile: { name: a.name } })) }, albumOfTrack: { coverArt: { sources: [] } } });
   S.GraphQL = {
-    Definitions: { decorateContextTracks: { name: "decorateContextTracks" }, getTrack: { name: "getTrack" } },
+    Definitions: Object.fromEntries(["decorateContextTracks", "getTrack", "queryArtistOverview", "searchModalResults"].map((name) => [name, { name }])),
     async Request(def, vars) {
       await sleep(50);
       if (def.name === "decorateContextTracks") return { data: { tracks: vars.uris.map((u) => (BY_URI[u] ? gqlTrack(BY_URI[u]) : { __typename: "NotFound" })) } };
-      if (def.name === "getTrack") return { data: { trackUnion: BY_URI[vars.uri] ? gqlTrack(BY_URI[vars.uri]) : { __typename: "NotFound" } } };
+      if (def.name === "getTrack") {
+        const t = BY_URI[vars.uri];
+        return { data: { trackUnion: t ? { ...gqlTrack(t), firstArtist: gqlTrack(t).artists } : { __typename: "NotFound" } } };
+      }
+      if (def.name === "queryArtistOverview") {
+        const name = ARTISTS.find((a) => artistUri(a) === vars.uri);
+        if (!name) return { data: { artistUnion: { __typename: "NotFound" } } };
+        return { data: { artistUnion: {
+          uri: vars.uri, profile: { name },
+          discography: { topTracks: { items: SONGS.filter((s) => s.artists[0].name === name).map((s) => ({ uid: s.uid, track: gqlTrack(s) })) } },
+          relatedContent: { relatedArtists: { items: ARTISTS.filter((a) => a !== name).map((a) => ({ uri: artistUri(a), profile: { name: a } })) } },
+        } } };
+      }
+      if (def.name === "searchModalResults") {
+        const words = String(vars.searchTerm).toLowerCase().split(/\s+/);
+        const hit = SONGS.find((s) => words.some((w) => w.length > 3 && s.name.toLowerCase().includes(w))) || SONGS[3];
+        console.log("[mock] search", vars.searchTerm, "→", hit.name);
+        return { data: { searchV2: { topResultsV2: { itemsV2: [{ item: { __typename: "ArtistResponseWrapper", data: { uri: artistUri("Lumen") } } }, { item: { __typename: "TrackResponseWrapper", data: gqlTrack(hit) } }] } } } };
+      }
       throw new Error("mock: no " + def.name);
     },
   };
@@ -206,7 +298,7 @@
   api._publish(false);
   window.__mockPlayer = api;
 
-  // The left sidebar: two playlists to click, like Spotify's own lists.
+  // The left sidebar: two playlists and Local Files, like Spotify's own lists.
   const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
   const css = document.createElement("style");
   css.textContent = `
@@ -231,7 +323,7 @@
     lib.textContent = "";
     lib.classList.add("mock-lib");
     const h = document.createElement("b"); h.textContent = "Your Library"; lib.append(h);
-    for (const [uri, pl] of Object.entries(PLAYLISTS)) {
+    for (const [uri, pl] of [...Object.entries(PLAYLISTS), [LOCAL_FILES, { name: "Local Files", items: LOCAL }]]) {
       const head = document.createElement("div");
       head.className = "mock-pl";
       head.innerHTML = "<b></b><button class=go title='Play'>▶</button><button title='Add to queue'>+ queue</button>";
@@ -239,8 +331,8 @@
       head.querySelector(".go").onclick = () => api.play({ uri }, { featureIdentifier: "playlist" }, {});
       // Spotify's "Add to queue" on a playlist: reads it, then queues every song.
       const queueList = async () => {
-        const r = await S.Platform.PlaylistAPI.getContents(uri, { limit: 100 });
-        api.addToQueue(r.items.map((i) => ({ uri: i.uri, uid: null })));
+        const items = uri === LOCAL_FILES ? await S.Platform.LocalFilesAPI.getTracks() : (await S.Platform.PlaylistAPI.getContents(uri, { limit: 100 })).items;
+        api.addToQueue(items.map((i) => ({ uri: i.uri, uid: null })));
       };
       head.querySelector("button:last-child").onclick = queueList;
       head.oncontextmenu = (e) => openMenu(e, [uri], [], "", queueList);
@@ -252,7 +344,7 @@
         row.innerHTML = "<span></span><div><b></b><br><span></span></div><button title='Add to queue'>+</button>";
         row.firstChild.textContent = String(index + 1);
         row.querySelector("b").textContent = t.name;
-        row.querySelector(":scope > div > span").textContent = t.artists[0].name + " · " + fmt(t.duration.milliseconds);
+        row.querySelector(":scope > div > span").textContent = (t.artists[0].name || "Unknown") + " · " + fmt(t.duration.milliseconds);
         row.oncontextmenu = (e) => openMenu(e, [t.uri], [t.uid], uri, () => api.addToQueue([{ uri: t.uri, uid: null }]));
         row.onclick = (e) => {
           if (e.target.closest("button")) { api.addToQueue([{ uri: t.uri }]); return; }

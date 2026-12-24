@@ -38,11 +38,18 @@ func startDetached(cmd *exec.Cmd) error {
 	return cmd.Process.Release()
 }
 
-func defaultExportDir() string {
-	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil && p != "" {
+// userFolder is one of the user's own folders, wherever they moved it.
+func userFolder(id *windows.KNOWNFOLDERID, name string) string {
+	if p, err := windows.KnownFolderPath(id, 0); err == nil && p != "" {
 		return p
 	}
-	return filepath.Join(os.Getenv("USERPROFILE"), "Downloads")
+	return filepath.Join(os.Getenv("USERPROFILE"), name)
+}
+
+func defaultExportDir() string { return userFolder(windows.FOLDERID_Downloads, "Downloads") }
+
+func defaultMediaFolders() []string {
+	return []string{defaultExportDir(), userFolder(windows.FOLDERID_Music, "Music")}
 }
 
 // revealFile opens Explorer with the file selected.

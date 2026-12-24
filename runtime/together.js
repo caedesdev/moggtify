@@ -3,12 +3,14 @@
  * Everyone in a lobby hears the same song at the same moment, each in their
  * own Spotify (Free works on desktop). A small lobby server only keeps what's
  * on, where it is and what comes next in step: Spotify's music never leaves
- * anyone's PC. Your own audio files can play for the lobby too: they go to
- * the others through the lobby server, which passes them on and keeps nothing.
+ * anyone's PC. Your own audio files, also the ones in Spotify's Local Files,
+ * can play for the lobby too: they go to the others through the lobby server,
+ * which passes them on and keeps nothing.
  *
  * While you're in a lobby, Spotify's own buttons steer the lobby: clicking a
  * song plays it for everyone, "Add to queue" adds to the lobby's queue, and
  * pause, skip and seek go to everyone (if the host lets guests do that).
+ * When nobody picked anything more, similar songs keep the music going.
  */
 (function () {
   "use strict";
@@ -21,9 +23,11 @@
   const SERVER_KEY = "moggtify:together-server"; // a different lobby server (development)
   const ID_KEY = "moggtify:together-id";          // who you are to the lobby server (random)
   const LOBBY_KEY = "moggtify:together";          // the lobby to go back to after a restart
-  const PROTOCOL = 2; // 2: plays files
+  const FILES_KEY = "moggtify:together-files";    // your Local Files in that lobby: which file is where
+  const PROTOCOL = 3; // 2: plays files, 3: finds similar songs
   const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const TRACK = /^spotify:track:[A-Za-z0-9]{22}$/;
+  const LOCAL = /^spotify:local:/; // a song in Spotify's Local Files: a file on this PC
   const ORIGIN = { featureIdentifier: "moggtify_together", referrerIdentifier: "moggtify" };
   const DRIFT = 1200;      // ms apart before we jump to where everyone is
   const SEEK_GAP = 3000;   // ms between two such jumps
@@ -34,6 +38,8 @@
   const CONTEXT_MAX = 100;
   const FILE = /^moggtify:file:([A-Za-z0-9]{12,32})$/;
   const FILE_MAX = 40 * 1024 * 1024; // the lobby server takes no bigger file
+  const RAW_MAX = 100 * 1024 * 1024; // WAV and FLAC files may be bigger: they're packed for the trip
+  const PACK_MIN = 8 * 1024 * 1024;  // …from this size on
   const PIECE = 128 * 1024;          // files travel in pieces this big
   const WINDOW = 16;                 // pieces on their way, per send
   const RATE = 10 * 1024 * 1024;     // bytes a second you send at most: the lobby server refuses more than 12 MB
@@ -56,11 +62,15 @@
   function readJSON(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (_) { return null; } }
   function writeJSON(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
   const toast = (m, ms) => { if (m) M.toast(m, ms); };
-  const strip = (t) => ({ uri: t.uri, name: t.name || "", artists: t.artists || "", image: t.image || "", duration: t.duration || 0 });
+  const strip = (t) => ({ uri: t.uri, name: t.name || "", artists: t.artists || "", image: t.image || "", duration: t.duration || 0, ...(t.size ? { size: t.size } : null) });
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
     return a;
   }
+  const within = (p, ms) => new Promise((ok, no) => {
+    const t = setTimeout(() => no(new Error("took too long")), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); no(e); });
+  });
   async function pool(items, n, fn) {
     let i = 0;
     await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
@@ -124,6 +134,17 @@
       duration: Math.round(duration) || 0,
     };
   }
+  // A song in Local Files, or just its link, which says the most important
+  // things itself: spotify:local:artist:album:title:seconds.
+  function toLocal(x) {
+    if (x && x.track && typeof x.track === "object" && !LOCAL.test(x.uri || "")) x = x.track;
+    const uri = typeof x === "string" ? x : String((x && x.uri) || "");
+    if (!LOCAL.test(uri)) return null;
+    const [artist, , title, seconds] = uri.split(":").slice(2).map((v) => { try { return decodeURIComponent(v.replace(/\+/g, " ")); } catch (_) { return v; } });
+    const by = names(x.artists).join(", ") || artist || "";
+    const named = by ? { artist: by, title: x.name || title } : fromName(x.name || title);
+    return { uri, name: named.title || "Audio file", artists: named.artist, image: "", duration: (x.duration && x.duration.milliseconds) || (Number(seconds) || 0) * 1000 };
+  }
   const playable = (it) => !!it && it.isPlayable !== false
     && !(it.playability && it.playability.playable === false)
     && !(it.track && it.track.playability && it.track.playability.playable === false);
@@ -151,6 +172,10 @@
 
   // Names, artists, covers and lengths for song links.
   async function lookup(uris) {
+    const local = uris.filter((u) => LOCAL.test(u) && !cache.has(u));
+    if (local.length) {
+      try { Object.values(await spice().Platform.LocalFilesAPI.getTracksByUri(local)).forEach((t) => remember(toLocal(t))); } catch (_) {}
+    }
     let need = Array.from(new Set(uris.filter((u) => TRACK.test(u) && !cache.has(u))));
     for (let i = 0; i < need.length; i += 50) {
       try {
@@ -169,7 +194,7 @@
     await pool(need.slice(0, 40), 4, async (u) => {
       try { const d = await gql("getTrack", { uri: u }); remember(toTrack(Object.assign({}, d && d.trackUnion, { uri: u }))); } catch (_) {}
     });
-    return uris.filter((u) => TRACK.test(u)).map((u) => cache.get(u) || { uri: u, name: "", artists: "", image: "", duration: 0 });
+    return uris.filter(isSong).map((u) => cache.get(u) || toLocal(u) || { uri: u, name: "", artists: "", image: "", duration: 0 });
   }
 
   function typeOf(uri) {
@@ -179,19 +204,23 @@
     if (/^spotify:(user:[^:]+:)?playlist:[A-Za-z0-9]{22}$/.test(uri)) return "playlist";
     if (/^spotify:(collection(:tracks)?|user:[^:]+:collection)$/.test(uri)) return "liked";
     if (/^spotify:artist:[A-Za-z0-9]{22}$/.test(uri)) return "artist";
+    if (LOCAL.test(uri)) return "local";
+    if (/^spotify:(collection:|internal:)?local-files$/.test(uri)) return "localfiles";
     return "";
   }
+  const isSong = (uri) => /^(track|local)$/.test(typeOf(uri));
+  const isList = (uri) => !!typeOf(uri) && !isSong(uri);
   function rows(items, cover) {
     const out = [];
     for (const it of Array.isArray(items) ? items : []) {
       if (!playable(it)) continue;
-      const t = remember(toTrack(it, cover));
+      const t = remember(toTrack(it, cover) || toLocal(it));
       if (t) out.push(Object.assign({}, t, { uid: it.uid || (it.track && it.track.uid) || "" }));
     }
     return out;
   }
-  // The songs of a playlist, album, artist (top songs) or Liked Songs, with
-  // the list's name and cover.
+  // The songs of a playlist, album, artist (top songs), Liked Songs or Local
+  // Files, with the list's name and cover.
   async function listOf(uri, opts = {}) {
     const P = (spice() || {}).Platform || {};
     const offset = opts.offset || 0, limit = opts.limit || MAX_ADD;
@@ -224,11 +253,98 @@
         const image = pickImage(a.visuals && a.visuals.avatarImage && a.visuals.avatarImage.sources);
         return { name: ((a.profile && a.profile.name) || "Artist") + " · Top songs", image, tracks: rows(top) };
       }
-      case "track":
+      case "localfiles":
+        return { name: "Local Files", image: "", tracks: rows(await P.LocalFilesAPI.getTracks()).slice(offset, offset + limit) };
+      case "track": case "local":
         return { name: "", image: "", tracks: (await lookup([uri])).filter((t) => t.name) };
       default:
         return { name: "", image: "", tracks: [] };
     }
+  }
+
+  /* ---- similar songs ---- */
+  // Nobody picked anything more: the lobby server asks one listener for songs
+  // that go with the last ones. They come from Spotify itself: the song's
+  // radio, the same as "Go to song radio". Without one it's the artist and
+  // artists like them, then your Liked Songs, so the music doesn't just stop.
+
+  const ENOUGH = 15;       // songs that will do
+  const FIND_MS = 15000;   // looking takes this long at most (the lobby server waits 20 seconds)
+
+  async function radio(uri) {
+    const host = "https://spclient.wg.spotify.com/inspiredby-mix/v2", path = "/seed_to_playlist/";
+    let body = null;
+    try {
+      const r = await spice().Platform.RequestBuilder.build().withHost(host).withPath(path + uri)
+        .withQueryParameters({ "response-format": "json" }).withoutMarket().withEndpointIdentifier(path + "{uri}").send();
+      body = r && r.body;
+    } catch (_) {}
+    if (!body || !Array.isArray(body.mediaItems)) body = await web(host + path + uri + "?response-format=json");
+    const list = ((body && body.mediaItems) || []).map((i) => (i && i.uri) || "").find((u) => typeOf(u) === "playlist");
+    return list ? (await listOf(list, { limit: 60 })).tracks : [];
+  }
+
+  // Top songs of the song's artist and of a few artists like them.
+  async function fromArtists(uri) {
+    const artists = (v) => ((v && v.items) || []).map((i) => (i && i.uri) || "").filter((u) => typeOf(u) === "artist");
+    const t = ((await gql("getTrack", { uri })) || {}).trackUnion || {};
+    const first = artists(t.firstArtist)[0] || artists(t.artists)[0];
+    if (!first) return [];
+    const a = ((await gql("queryArtistOverview", { uri: first, locale: "", includePrerelease: false })) || {}).artistUnion || {};
+    const like = shuffle(artists(a.relatedContent && a.relatedContent.relatedArtists)).slice(0, 4);
+    return (await Promise.all([first, ...like].map((u) => listOf(u).then((l) => l.tracks, () => [])))).flat();
+  }
+
+  // The Spotify song a file is, or one with a similar name.
+  async function findSong(text) {
+    const first = (v, deep = 0) => {
+      if (!v || typeof v !== "object" || deep > 12) return "";
+      if (TRACK.test(v.uri || "")) return v.uri;
+      for (const k of Object.keys(v)) { const u = first(v[k], deep + 1); if (u) return u; }
+      return "";
+    };
+    for (const search of [
+      () => gql("searchModalResults", { searchTerm: text, offset: 0, limit: 10, numberOfTopResults: 10, includeAuthors: false }),
+      () => web("https://api.spotify.com/v1/search?type=track&limit=5&q=" + encodeURIComponent(text)),
+    ]) {
+      try { const uri = first(await within(search(), 4000)); if (uri) return uri; } catch (_) {}
+    }
+    return "";
+  }
+
+  // seeds: the songs to go by, the most important one first.
+  async function similar(seeds) {
+    const until = Date.now() + FIND_MS, found = new Map(), songs = [], vague = [];
+    for (const s of seeds.slice(0, 3)) {
+      if (TRACK.test(s.uri || "")) songs.push(s.uri);
+      else if (s.name && s.artists) songs.push(await findSong(s.artists + " " + s.name)); // someone's own file
+      else if (s.name) vague.push(s.name);
+    }
+    if (!songs.some(Boolean)) for (const v of vague) songs.push(await findSong(v));
+    const from = Array.from(new Set(songs.filter(Boolean)));
+    const ways = [
+      ...from.map((u) => () => radio(u)),
+      ...from.slice(0, 2).map((u) => () => fromArtists(u)),
+      async () => (found.size ? [] : (await listOf("spotify:collection:tracks", { limit: 200 })).tracks),
+    ];
+    for (const way of ways) {
+      const left = until - Date.now();
+      if (found.size >= ENOUGH || left < 500) break;
+      try { for (const t of await within(way(), Math.min(6000, left))) if (t.name && TRACK.test(t.uri) && !from.includes(t.uri)) found.set(t.uri, strip(t)); } catch (e) { warn("similar", e); }
+    }
+    return shuffle(Array.from(found.values())).slice(0, 40);
+  }
+
+  let asked = 0; // the lobby server's last question for similar songs we took on
+  async function onAsk(ask) {
+    if (!ask || ask.to !== T.you || ask.id === asked) return;
+    asked = ask.id;
+    const still = () => steering() && !!T.room.ask && T.room.ask.id === ask.id;
+    await M.sleep(600); // while someone clicks through songs, only the last question counts
+    if (!still()) return;
+    let tracks = [];
+    try { tracks = await similar(Array.isArray(ask.seeds) ? ask.seeds : []); } catch (e) { warn("similar", e); }
+    if (still()) send({ type: "suggest", id: ask.id, tracks }); // none: the next listener is asked
   }
 
   /* ------------------------------------------------------------------ */
@@ -243,6 +359,7 @@
     note: "",       // why the last lobby ended, or joining didn't work
     sync: "",       // ok | loading | ad | hold | unavailable | file | waiting | blocked
     files: false,   // the lobby server passes files on
+    autoplay: false, // …and goes on with similar songs
   };
   const views = new Set();
   function emit(kind = "state") {
@@ -338,7 +455,8 @@
     if (T.status === "idle") return;
     send({ type: "leave" });
     end("left");
-    toast("You left the lobby");
+    const t = tied();
+    toast("You left the lobby" + (t ? ". " + t.note : ""), t ? 5000 : 2400);
   }
 
   function onMessage(data) {
@@ -353,7 +471,7 @@
         const n = m.count || 0, d = m.dropped || 0;
         const a = adds.shift() || {};
         const said = a.note || (a.name ? "Added “" + a.name + "” (" + n + (n === 1 ? " song)" : " songs)") : n === 1 ? "Added to the lobby's queue" : "Added " + n + " songs to the lobby's queue");
-        toast(said + (d ? " · " + d + " didn't fit" : ""));
+        toast(said + (d ? " · " + d + " didn't fit" : "") + (a.lost ? " · " + a.lost + " couldn't be read" : ""));
         break;
       }
       case "get": onGet(m); break;
@@ -372,7 +490,10 @@
     T.you = String(m.you || "");
     T.status = "live";
     T.note = "";
-    T.files = Array.isArray(m.features) && m.features.includes("files");
+    const can = Array.isArray(m.features) ? m.features : [];
+    T.files = can.includes("files");
+    T.autoplay = can.includes("autoplay");
+    asked = 0;
     resetTransfers(); // what was on its way when the line dropped is lost: asked for again
     // Clock: a few quick pings now, then one every 15 seconds.
     samples = []; clockReady = false; lastPing = 0; lastPong = Date.now();
@@ -380,6 +501,7 @@
     clearInterval(pingTimer); pingTimer = setInterval(heartbeat, 15000);
     setTimeout(() => { if (!clockReady) { clockReady = true; sync(); } }, 2000);
     engage();
+    if (!mine.size) for (const x of [].concat(readJSON(FILES_KEY) || [])) if (x && x.fid && LOCAL.test(x.uri)) mine.set(x.fid, x); // back after a restart
     setRoom(m.state, true);
     dropStale();
     T.code = (T.room && T.room.code) || T.code;
@@ -397,8 +519,9 @@
   function setRoom(s, welcome) {
     if (!s || typeof s !== "object" || !Array.isArray(s.members)) return;
     const prev = T.room;
-    if (!s.lists) { s.queue = prev ? prev.queue : []; s.context = prev ? prev.context : null; s.groups = prev ? prev.groups : {}; }
+    if (!s.lists) { s.queue = prev ? prev.queue : []; s.context = prev ? prev.context : null; s.groups = prev ? prev.groups : {}; s.auto = prev ? prev.auto : []; }
     s.queue = Array.isArray(s.queue) ? s.queue : [];
+    s.auto = Array.isArray(s.auto) ? s.auto : [];
     s.groups = s.groups && typeof s.groups === "object" ? s.groups : {};
     for (const g of Array.from(openGroups)) if (!s.groups[g]) openGroups.delete(g);
     T.room = s;
@@ -410,6 +533,7 @@
     const saved = readJSON(LOBBY_KEY);
     if (T.status === "live" && (!saved || Date.now() - (saved.at || 0) > 60000)) writeJSON(LOBBY_KEY, { code: s.code, at: Date.now() });
     if (clockReady) sync();
+    onAsk(s.ask);
     emit();
   }
 
@@ -479,6 +603,7 @@
     if (reason === "not_found" && welcomed) reason = "closed";
     else if (reason === "not_found" && rejoining) reason = "expired"; // last time's lobby is gone
     const wasIn = welcomed;
+    const song = T.room && T.room.now && !isFile(T.room.now) ? T.room.now.uri : "", starting = !!pending;
     clearInterval(pingTimer); clearInterval(loopTimer); clearTimeout(endTimer); clearTimeout(retryTimer); clearTimeout(connectTimer);
     const sock = ws;
     ws = null;
@@ -492,10 +617,64 @@
     dropAudio();
     for (const url of have.values()) URL.revokeObjectURL(url);
     have.clear(); mine.clear(); missing.clear();
-    recent.length = 0; T.files = false; readyFor = null; blocked = false;
-    if (reason !== "expired_offline") writeJSON(LOBBY_KEY, null);
+    recent.length = 0; T.files = false; T.autoplay = false; asked = 0; readyFor = null; blocked = false;
+    if (reason !== "expired_offline") { writeJSON(LOBBY_KEY, null); writeJSON(FILES_KEY, null); }
+    if (wasIn && (reason === "left" || reason === "kicked")) hush(song, starting);
+    wasTogether = wasIn;
     if (wasIn && (reason === "kicked" || reason === "closed")) toast(T.note, 4000);
     emit();
+  }
+
+  // You're out: the lobby's song stops here too, or both of you would go on
+  // hearing the same as if you were still connected. An ad plays out first,
+  // and a song that's just starting is stopped once it's on.
+  function hush(uri, starting) {
+    const until = Date.now() + 5000, adUntil = Date.now() + 120000;
+    const look = () => {
+      const L = uri && T.status === "idle" ? local() : null;
+      if (!L) return;
+      if (L.ad ? Date.now() < adUntil : L.uri !== uri && starting && Date.now() < until) setTimeout(look, 500);
+      else if (!L.ad && L.uri === uri && !L.paused) call("pause");
+    };
+    look();
+  }
+
+  // Spotify itself can tie you to someone as well: in a Jam, or when one
+  // account is used on two PCs (then Spotify plays on only one of them, and
+  // each steers the other). That goes on without the lobby, so the tab says
+  // so and offers the way out. Speakers and TVs are fine: you picked them.
+  let wasTogether = false;
+  function tied() {
+    const P = (spice() || {}).Platform || {};
+    try {
+      const j = P.SocialConnectAPI && P.SocialConnectAPI.getCurrentSession();
+      const others = j ? (j.sessionMembers || []).filter((m) => m && !m.isCurrentUser) : [];
+      if (others.length) {
+        const mate = others.length === 1 && others[0].displayName;
+        const own = !!j.isSessionOwner;
+        return {
+          key: "jam " + own + others.length,
+          text: "You're in a Spotify Jam with " + (mate || others.length + " others") + ". That's Spotify's own and goes on without the lobby.",
+          note: "You're still in a Spotify Jam: end it in the Together tab.",
+          button: own ? "End the Jam" : "Leave the Jam",
+          free: () => (own ? P.SocialConnectAPI.deleteSession() : P.SocialConnectAPI.leaveSession()),
+        };
+      }
+    } catch (e) { warn("jam", e); }
+    try {
+      const st = P.ConnectAPI && P.ConnectAPI.getState(), d = st && st.activeDevice;
+      const here = ((st && st.devices) || []).find((x) => x.isLocal);
+      if (d && !d.isLocal && here && /^(computer|smartphone|tablet)$/i.test(d.type)) {
+        return {
+          key: "device " + d.id,
+          text: "Spotify plays on “" + d.name + "”, not here. One account plays on one device at a time.",
+          note: "Spotify still plays on “" + d.name + "”: change that in the Together tab.",
+          button: "Play here",
+          free: () => P.ConnectAPI.transferPlayback(here.id, {}),
+        };
+      }
+    } catch (e) { warn("device", e); }
+    return null;
   }
 
   function ping() { send({ type: "ping", t: Date.now() }); }
@@ -658,7 +837,7 @@
   }
   function onSkipTo(item) {
     const uri = item && (item.uri || (item.track && item.track.uri));
-    return TRACK.test(uri || "") ? onPlay({ uri }, ORIGIN, {}) : call("skipTo", item);
+    return isSong(uri) ? onPlay({ uri }, ORIGIN, {}) : call("skipTo", item);
   }
   const uriList = (items) => (Array.isArray(items) ? items : [items])
     .map((i) => (typeof i === "string" ? i : i && (i.uri || (i.track && i.track.uri))))
@@ -670,8 +849,8 @@
     const skip = options.skipTo || {};
     const type = typeOf(uri);
     const one = async (u) => { const [t] = await lookup([u]); return t && t.name ? { track: strip(t) } : null; };
-    if (type === "track") return one(uri);
-    if (!type) return TRACK.test(skip.uri || "") ? one(skip.uri) : null;
+    if (isSong(uri)) return one(uri);
+    if (!type) return isSong(skip.uri) ? one(skip.uri) : null;
     const picked = !!(skip.uid || skip.uri);
     const want = (t) => (skip.uid ? t.uid === skip.uid : t.uri === skip.uri);
     const paged = type === "playlist" || type === "liked";
@@ -682,11 +861,11 @@
       if (at < 0) list = null;
     }
     if (!list) {
-      list = await listOf(uri, { offset: 0, limit: paged ? 500 : 100 });
+      list = await listOf(uri, { offset: 0, limit: paged || type === "localfiles" ? 500 : 100 });
       at = picked ? list.tracks.findIndex(want) : 0;
       if (at < 0 && skip.uid && skip.uri) at = list.tracks.findIndex((t) => t.uri === skip.uri);
     }
-    if (at < 0 || !list.tracks[at]) return TRACK.test(skip.uri || "") ? one(skip.uri) : null;
+    if (at < 0 || !list.tracks[at]) return isSong(skip.uri) ? one(skip.uri) : null;
     let first = list.tracks[at];
     let rest = list.tracks.slice(at + 1);
     const L = local();
@@ -709,45 +888,59 @@
       // Something we can't read (radio, a podcast …): it starts here, and its
       // first song becomes everyone's.
       if (!canControl()) return deny();
-      adopt = { until: Date.now() + 12000, from: (local() || {}).uri || "" };
-      return call("play", context, origins, options);
+      const a = adopt = { until: Date.now() + 12000, from: (local() || {}).uri || "" };
+      const p = call("play", context, origins, options);
+      if (p && typeof p.then === "function") p.then(null, () => { if (adopt === a) { adopt = null; sync(); } }); // it can't be played: back to the lobby's song
+      return p;
     }
-    if (!canControl()) {
-      sendAdd([r.track], null, "Only the host picks what plays, so it's in the queue");
-      return;
+    const can = canControl();
+    const got = await share(can && r.context ? [r.track, ...r.context.tracks] : [r.track]);
+    if (!steering()) return;
+    const [track, ...rest] = got.tracks;
+    if (!track) { explain(got); return; }
+    if (!can) { sendAdd([track], null, "Only the host picks what plays, so it's in the queue"); return; }
+    const msg = { type: "play", track };
+    if (r.fromList) { // null clears the old list
+      const tracks = rest.filter(Boolean);
+      msg.context = tracks.length ? { uri: r.context.uri, name: r.context.name, tracks } : null;
     }
-    const msg = { type: "play", track: r.track };
-    if (r.fromList) msg.context = r.context; // null clears the old list
+    adopt = null; // you picked something else in the meantime
     command(msg);
   }
 
   // One add for the lobby. `from` names the playlist or album the songs came
   // from: the lobby shows them as one entry that opens up, not as a long list.
-  function sendAdd(tracks, from, note) {
+  function sendAdd(tracks, from, note, lost) {
     if (!tracks.length) { toast("Couldn't add that: no songs found"); return false; }
     const msg = { type: "add", tracks: tracks.slice(0, MAX_ADD) };
     if (from && from.name && msg.tracks.length > 1) msg.from = { uri: from.uri || "", name: from.name, image: from.image || "" };
     if (!command(msg)) return false;
-    adds.push({ note: note || "", name: msg.from ? msg.from.name : "" });
+    adds.push({ note: note || "", name: msg.from ? msg.from.name : "", lost: lost || 0 });
     return true;
   }
+  async function addSongs(tracks, from) {
+    const got = await share(tracks.slice(0, MAX_ADD));
+    if (!steering()) return;
+    const ok = got.tracks.filter(Boolean);
+    if (ok.length) sendAdd(ok, from, "", got.lost);
+    else explain(got);
+  }
 
-  // Songs, and whole playlists, albums or artists ("Add to lobby").
+  // Songs, and whole playlists, albums, artists or Local Files ("Add to lobby").
   async function addUris(uris) {
     if (!uris.length) return;
-    const lists = uris.filter((u) => typeOf(u) && typeOf(u) !== "track");
-    const songs = uris.filter((u) => TRACK.test(u));
+    const lists = uris.filter(isList), songs = uris.filter(isSong);
     if (lists.length || songs.length > 10) toast("Adding to the lobby …", 1500);
     try {
       for (const u of lists.slice(0, 5)) {
         try {
           const list = await listOf(u, { limit: MAX_ADD });
-          sendAdd(list.tracks.map(strip), { uri: u, name: list.name, image: list.image });
+          await addSongs(list.tracks, { uri: u, name: list.name, image: list.image });
         } catch (e) { warn("list", u, e); toast("Couldn't add that"); }
       }
       if (songs.length) {
-        const tracks = (await lookup(songs.slice(0, MAX_ADD))).map(strip);
-        sendAdd(tracks, loose(tracks));
+        const tracks = await lookup(songs.slice(0, MAX_ADD));
+        await addSongs(tracks, loose(tracks));
       }
     } catch (e) { warn("add", e); toast("Couldn't add that"); }
   }
@@ -764,10 +957,10 @@
   // and hands over its songs one by one; the right-click menu that was just
   // open says which list they are from.
   async function addFromSpotify(items) {
-    const uris = uriList(items).filter((u) => TRACK.test(u));
+    const uris = uriList(items).filter(isSong);
     if (!uris.length) { toast("That can't be played in a lobby"); return; }
     const menu = lastMenu && Date.now() - lastMenu.at < 120000 ? lastMenu : null;
-    const src = menu && menu.uris.length === 1 && typeOf(menu.uris[0]) && typeOf(menu.uris[0]) !== "track" ? menu.uris[0] : "";
+    const src = menu && menu.uris.length === 1 && isList(menu.uris[0]) ? menu.uris[0] : "";
     if (src && uris.length > 1) {
       if (uris.length > 10) toast("Adding to the lobby …", 1500);
       try {
@@ -776,8 +969,8 @@
         if (uris.filter((u) => known.has(u)).length >= uris.length * 0.8) {
           lastMenu = null;
           const missing = new Map((await lookup(uris.filter((u) => !known.has(u)))).map((t) => [t.uri, t]));
-          const tracks = uris.map((u) => known.get(u) || missing.get(u)).filter(Boolean).map(strip);
-          sendAdd(tracks, { uri: src, name: list.name, image: list.image });
+          const tracks = uris.map((u) => known.get(u) || missing.get(u)).filter(Boolean);
+          await addSongs(tracks, { uri: src, name: list.name, image: list.image });
           return;
         }
       } catch (e) { warn("list", src, e); }
@@ -795,7 +988,7 @@
       new S.ContextMenu.Item("Add to lobby", (uris) => { lastMenu = null; addUris(Array.isArray(uris) ? uris : []); }, (uris) => {
         const list = Array.isArray(uris) ? uris : [];
         lastMenu = { uris: list.slice(0, 5), at: Date.now() };
-        return steering() && list.some((u) => typeOf(u));
+        return steering() && list.some((u) => typeOf(u) && (T.files || !/^local/.test(typeOf(u))));
       }, MENU_ICON).register();
       menuReady = true;
     } catch (e) { warn("menu", e); }
@@ -807,7 +1000,8 @@
   function adoptLocal() {
     if (!steering() || T.room.now || !canControl()) return false;
     const L = local();
-    if (!L || L.ad || L.paused || !TRACK.test(L.uri)) return false;
+    if (!L || L.ad || L.paused || !isSong(L.uri)) return false;
+    if (LOCAL.test(L.uri)) { onPlay({ uri: L.uri }, ORIGIN, {}); return true; }
     const t = toTrack(L.item);
     return !!t && send({ type: "play", track: strip(t), pos: Math.round(L.pos) });
   }
@@ -835,9 +1029,10 @@
   // Something we couldn't read started here: once its first song is on, it's
   // the lobby's song.
   function follow(L) {
-    if (!L.uri || L.uri === adopt.from || !TRACK.test(L.uri)) return;
+    if (!L.uri || L.uri === adopt.from || !isSong(L.uri)) return;
     adopt = null;
     if (T.room.now && T.room.now.uri === L.uri) return;
+    if (LOCAL.test(L.uri)) { onPlay({ uri: L.uri }, ORIGIN, {}); return; }
     const t = toTrack(L.item);
     if (t) send({ type: "play", track: strip(t), pos: Math.round(L.pos) });
   }
@@ -925,16 +1120,19 @@
   /* ------------------------------------------------------------------ */
   /* Your own files                                                      */
   /* ------------------------------------------------------------------ */
-  // Add an audio file from your PC and it plays for the whole lobby. It
-  // stays on your PC: whoever needs it asks for it and gets it from you, in
-  // pieces, through the lobby server, which passes them on and keeps nothing.
+  // Add an audio file from your PC and it plays for the whole lobby: pick or
+  // drop it, or add songs from Spotify's Local Files. It stays on your PC:
+  // whoever needs it asks for it and gets it from you, in pieces, through the
+  // lobby server, which passes them on and keeps nothing.
   // The others keep it in memory only, while it's on or coming up. A file
   // that comes on waits until everyone has loaded it, then starts for all
   // at the same moment. Spotify itself is paused meanwhile.
 
   const isFile = (t) => !!t && FILE.test(t.uri || "");
   const fidOf = (t) => { const m = FILE.exec((t && t.uri) || ""); return m ? m[1] : ""; };
-  const mine = new Map();    // fid -> File: what you added (it stays on your PC)
+  // fid -> what you added: { name, size, type, file }. One from Local Files has
+  // { uri, path } instead of the file, which is only read while it's needed.
+  const mine = new Map();
   const have = new Map();    // fid -> object URL: ready to play here
   const loading = new Map(); // fid -> a download: { by, size, of, type, parts, got, bytes, at, acked, asked, drawn }
   const missing = new Map(); // fid -> { why: "gone" | "away", at }: couldn't be had
@@ -970,9 +1168,9 @@
   }
 
   // Title and artist: from the file's tags (MP3, FLAC), else from its name
-  // ("Artist - Title.mp3").
+  // ("Artist - Title"). The time stamp some downloads start with isn't one.
   function fromName(name) {
-    const base = String(name || "").replace(/\.[^.]+$/, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+    const base = String(name || "").replace(/_/g, " ").replace(/^\d{10,}[\s-]+(?=\S)/, "").replace(/\s+/g, " ").trim();
     const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(base);
     return m ? { artist: m[1], title: m[2] } : { artist: "", title: base };
   }
@@ -1059,22 +1257,14 @@
     if (files.length > 1) toast("Adding " + Math.min(files.length, 20) + " files …", 1500);
     const tracks = [];
     for (const f of files.slice(0, 20)) {
-      if (f.size > FILE_MAX) { toast("“" + f.name + "” is too big: 40 MB at most", 3500); continue; }
+      if (tooBig(f)) { toast("“" + f.name + "” is too big: " + tooBig(f), 3500); continue; }
       const url = URL.createObjectURL(f);
       const ms = await probe(url);
       if (!(ms >= 1000)) { URL.revokeObjectURL(url); toast("“" + f.name + "” can't be played here", 3500); continue; }
-      const tags = await readTags(f), named = fromName(f.name);
-      const fid = newFid();
-      mine.set(fid, f);
-      have.set(fid, url);
-      tracks.push({
-        uri: "moggtify:file:" + fid,
-        name: (tags.title || named.title || "Audio file").slice(0, 120),
-        artists: (tags.artist || named.artist || "").slice(0, 120),
-        image: "",
-        duration: Math.round(ms),
-        size: f.size,
-      });
+      const tags = await readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
+      const t = own({ name: tags.title || named.title || "Audio file", artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: f.type, file: f });
+      have.set(fidOf(t), url);
+      tracks.push(t);
     }
     if (!tracks.length || !steering()) return;
     sendAdd(tracks, null, tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files");
@@ -1090,12 +1280,208 @@
     picker.click();
   }
 
-  // After a restart your queued files are no longer at hand: they leave the
+  // A file of yours in the lobby's shape. What it weighs is what goes out: a
+  // guess for one that's still to be packed.
+  function own(t, m) {
+    const old = m.uri && Array.from(mine).find(([, x]) => x.uri === m.uri && x.path === m.path && x.size === m.size); // added before
+    const fid = old ? old[0] : newFid();
+    if (!old) mine.set(fid, m);
+    const size = packs(m) ? Math.min(m.size, FILE_MAX, Math.round((t.duration * PACK_RATE) / 8000) + 65536) : m.size;
+    return { uri: "moggtify:file:" + fid, name: t.name.slice(0, 120), artists: t.artists.slice(0, 120), image: "", duration: Math.round(t.duration), size };
+  }
+  const tooBig = (m) => (packs(m) ? (m.size > RAW_MAX ? "100 MB at most" : "") : m.size > FILE_MAX ? "40 MB at most" : "");
+
+  // Where a song in Local Files is, if Spotify says so. If not, Moggtify's
+  // helper looks in the list Spotify keeps.
+  async function pathOf(uri) {
+    try {
+      const r = await within(spice().Platform.LocalFilesAPI._client.getLocalFilePath({ uri }), 1500);
+      return String((r && r.filePath) || "");
+    } catch (_) { return ""; }
+  }
+
+  // Songs on their way to the lobby. The ones in Local Files become files of
+  // yours: a page can't read them, so Moggtify's helper says what they are,
+  // and hands them over once they're needed. Where that fails there's null.
+  async function share(tracks) {
+    const out = { tracks: tracks.map((t) => (LOCAL.test(t.uri) ? null : strip(t))), lost: 0, why: "", name: "" };
+    const local = tracks.map((t, i) => ({ t, i })).filter(({ i }) => !out.tracks[i]);
+    const lose = ({ t }, why) => { if (!out.lost++) Object.assign(out, { why, name: t.name }); };
+    if (!local.length) return out;
+    if (!T.files) { local.forEach((x) => lose(x, "lobby")); return out; }
+    const refs = local.map(({ t }) => ({ uri: t.uri, path: "" }));
+    let info = [];
+    try {
+      await within(pool(refs, 8, async (r) => { r.path = await pathOf(r.uri); }), 3000).catch(() => {});
+      info = await M.helper.files(refs);
+    } catch (e) { warn("helper", e); local.forEach((x) => lose(x, "helper")); return out; }
+    local.forEach((x, k) => {
+      const m = { name: x.t.name, size: 0, ...info[k], ...refs[k] };
+      if (!(m.size > 0)) lose(x, m.error || "it can't be read");
+      else if (tooBig(m)) lose(x, tooBig(m));
+      else out.tracks[x.i] = own(x.t, m);
+    });
+    writeJSON(FILES_KEY, Array.from(mine).filter(([, m]) => m.uri).map(([fid, m]) => ({ fid, name: m.name, size: m.size, type: m.type, uri: m.uri, path: m.path })));
+    return out;
+  }
+  function explain(got) {
+    if (got.why === "helper") {
+      toast(M.cfg.platform === "web" ? "Local Files can't be read in the browser. Pick the files here instead."
+        : "Moggtify's helper isn't running, so it can't read Local Files. Open the Moggtify app and click Repair, or pick the files here.", 7000);
+      pickFiles();
+    } else if (got.why === "lobby") toast("This lobby can't play files yet");
+    else if (got.lost > 1) toast(got.lost + " files couldn't be read", 4000);
+    else toast(got.lost ? "“" + got.name + "” can't be added: " + got.why : "Couldn't add that: no songs found", 4500);
+  }
+
+  // The file itself.
+  function fileOf(fid) {
+    const m = mine.get(fid);
+    if (!m) return Promise.reject(new Error("not here"));
+    if (m.file) return Promise.resolve(m.file);
+    if (!m.reading) {
+      m.reading = Promise.resolve(M.helper.read({ uri: m.uri, path: m.path }))
+        .then((b) => { m.file = b; return b; })
+        .finally(() => { m.reading = null; });
+    }
+    return m.reading;
+  }
+  // One of your Local Files that's on or next: read it, so it's there in time.
+  function readAhead(fid) {
+    const m = mine.get(fid);
+    if (!m || m.ahead) return;
+    m.ahead = true;
+    fileOf(fid).then((b) => {
+      if (mine.get(fid) !== m || have.has(fid)) return;
+      have.set(fid, URL.createObjectURL(b));
+      sync();
+    }).catch((e) => { warn("file", e); dropMine(fid, "couldn't be read. Was it moved?"); }).finally(() => { m.ahead = false; });
+  }
+  // A file of yours that can't be had any more leaves the lobby, so nobody
+  // sits through the silence.
+  function dropMine(fid, why) {
+    const m = mine.get(fid), r = T.room;
+    mine.delete(fid);
+    if (m && why) toast("“" + m.name + "” " + why, 4500);
+    if (!r) return;
+    for (const t of [r.now, ...comingUp(r)]) if (t && t.by === T.you && fidOf(t) === fid) send({ type: "remove", qid: t.qid });
+  }
+  const comingUp = (r) => r.queue.concat((r.context && r.context.tracks) || []);
+
+  // After a restart files you picked are no longer at hand: they leave the
   // queue. One that's on plays out for whoever has it already.
-  function dropStale() {
+  async function dropStale() {
     const r = T.room;
     if (!r || !T.files) return;
-    for (const t of r.queue) if (t.by === T.you && isFile(t) && !mine.has(fidOf(t))) send({ type: "remove", qid: t.qid });
+    for (const t of comingUp(r).filter((x) => x.by === T.you && isFile(x) && !mine.has(fidOf(x)))) {
+      if (!send({ type: "remove", qid: t.qid })) return;
+      await M.sleep(140); // the lobby server takes eight messages a second
+    }
+  }
+
+  /* ---- packing big files ---- */
+  // A song as WAV has 40 MB and is on its way for a while. For the trip, WAV
+  // and FLAC become Opus with 192 kbit/s: about a seventh of the size, and it
+  // sounds the same. You keep hearing the original. If this Spotify can't do
+  // that, they go out as they are.
+
+  const PACK_RATE = 192000;
+  const OPUS = { codec: "opus", sampleRate: 48000, numberOfChannels: 2, bitrate: PACK_RATE };
+  let canPack = false;
+  try { AudioEncoder.isConfigSupported(OPUS).then((r) => { canPack = !!r.supported; }, () => {}); } catch (_) {}
+  const packs = (m) => canPack && m.size > PACK_MIN && /wav|flac/i.test((m.type || "") + " " + (m.name || ""));
+
+  // What goes out for a file of yours. One is packed at a time, so the song
+  // that's asked for first, the one that's on, is ready first.
+  let packing = Promise.resolve();
+  function outgoing(fid) {
+    const m = mine.get(fid);
+    if (m.out) return m.out;
+    const get = async () => {
+      const file = await fileOf(fid);
+      if (packs(m)) {
+        try { const small = await within(pack(file), 60000); if (small.size < file.size) return small; } catch (e) { warn("pack", e); }
+      }
+      if (file.size > FILE_MAX) throw Object.assign(new Error("too big"), { why: "is too big for the others: 40 MB at most" });
+      return file;
+    };
+    const out = m.out = packs(m) ? (packing = packing.then(get, get)) : get();
+    out.catch(() => { if (m.out === out) m.out = null; });
+    return out;
+  }
+  async function pack(file) {
+    const rate = OPUS.sampleRate;
+    const pcm = await new OfflineAudioContext(2, 1, rate).decodeAudioData(await file.arrayBuffer());
+    const left = pcm.getChannelData(0), right = pcm.getChannelData(pcm.numberOfChannels > 1 ? 1 : 0);
+    const packets = [];
+    let head = null, failed = null, wake = null;
+    const enc = new AudioEncoder({
+      output: (chunk, meta) => {
+        const b = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(b);
+        packets.push(b);
+        const d = meta && meta.decoderConfig && meta.decoderConfig.description;
+        if (d) head = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength)) : new Uint8Array(d.slice(0));
+      },
+      error: (e) => { failed = e; if (wake) wake(); },
+    });
+    enc.ondequeue = () => { if (wake) wake(); };
+    enc.configure(OPUS);
+    for (let i = 0; i < left.length && !failed; i += rate) { // a second at a time
+      const n = Math.min(rate, left.length - i), data = new Float32Array(2 * n);
+      data.set(left.subarray(i, i + n));
+      data.set(right.subarray(i, i + n), n);
+      const a = new AudioData({ format: "f32-planar", sampleRate: rate, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((i / rate) * 1e6), data });
+      enc.encode(a);
+      a.close();
+      if (enc.encodeQueueSize > 8) await new Promise((r) => { wake = r; });
+      wake = null;
+    }
+    if (!failed) await enc.flush();
+    if (enc.state !== "closed") enc.close();
+    if (failed || !packets.length) throw failed || new Error("nothing came out");
+    return new Blob(oggOpus(head, packets, left.length), { type: "audio/ogg" });
+  }
+
+  // An Ogg file around Opus packets (RFC 7845): a page that says what it is,
+  // one for tags, then half a second a page. frames: the song's length in
+  // samples, so the padding at the end isn't played.
+  const CRC = Uint32Array.from({ length: 256 }, (_, i) => { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; return r >>> 0; });
+  function oggOpus(head, packets, frames) {
+    const FRAME = 960, PER_PAGE = 25; // 20 ms a packet
+    const text = (v) => new TextEncoder().encode(v);
+    if (!head || head.length < 19) { head = new Uint8Array(19); head.set(text("OpusHead")); head.set([1, 2, 56, 1, 128, 187], 8); } // stereo, 312 samples to skip, 48 kHz
+    const skip = head[10] | (head[11] << 8);
+    const tags = new Uint8Array(24);
+    tags.set(text("OpusTags"));
+    tags[8] = 8;
+    tags.set(text("Moggtify"), 12);
+    const pages = [], serial = Math.floor(Math.random() * 2 ** 32);
+    const page = (flags, granule, list) => {
+      const lace = list.flatMap((p) => [...new Array(Math.floor(p.length / 255)).fill(255), p.length % 255]);
+      const b = new Uint8Array(27 + lace.length + list.reduce((n, p) => n + p.length, 0)), v = new DataView(b.buffer);
+      b.set(text("OggS"));
+      b[5] = flags;
+      v.setUint32(6, granule % 2 ** 32, true);
+      v.setUint32(10, Math.floor(granule / 2 ** 32), true);
+      v.setUint32(14, serial, true);
+      v.setUint32(18, pages.length, true);
+      b[26] = lace.length;
+      b.set(lace, 27);
+      let at = 27 + lace.length;
+      for (const p of list) { b.set(p, at); at += p.length; }
+      let crc = 0;
+      for (let i = 0; i < b.length; i++) crc = ((crc << 8) ^ CRC[((crc >>> 24) ^ b[i]) & 255]) >>> 0;
+      v.setUint32(22, crc, true);
+      pages.push(b);
+    };
+    page(2, 0, [head]);
+    page(0, 0, [tags]);
+    for (let i = 0; i < packets.length; i += PER_PAGE) {
+      const last = i + PER_PAGE >= packets.length;
+      page(last ? 4 : 0, Math.min(Math.min(i + PER_PAGE, packets.length) * FRAME, last ? skip + frames : Infinity), packets.slice(i, i + PER_PAGE));
+    }
+    return pages;
   }
 
   function resetTransfers() {
@@ -1124,9 +1510,11 @@
     }
     a.to.add(to);
   }
-  function startSend(fid, to, at) {
-    const file = mine.get(fid);
-    if (!file || !to.length) return;
+  async function startSend(fid, to, at) {
+    if (!mine.has(fid) || !to.length) return;
+    let file;
+    try { file = await outgoing(fid); } catch (e) { unreadable(fid, to, e); return; }
+    if (!steering() || !mine.has(fid)) return;
     for (const s of sends) if (s.fid === fid) for (const id of to) s.to.delete(id); // asked again: a fresh start
     const of = Math.max(1, Math.ceil(file.size / PIECE)), first = Math.min(at, of - 1), now = Date.now();
     sends.push({ fid, file, of, next: first, to: new Map(to.map((id) => [id, { acked: first - 1, at: now }])) });
@@ -1163,7 +1551,7 @@
           if (tokens < PIECE) { pumpTimer = setTimeout(pump, Math.ceil((PIECE - tokens) * 1000 / RATE)); return; }
           const at = s.next * PIECE;
           let body;
-          try { body = new Uint8Array(await s.file.slice(at, Math.min(s.file.size, at + PIECE)).arrayBuffer()); } catch (e) { unreadable(s, e); continue; }
+          try { body = new Uint8Array(await s.file.slice(at, Math.min(s.file.size, at + PIECE)).arrayBuffer()); } catch (e) { sends.splice(sends.indexOf(s), 1); unreadable(s.fid, s.to.keys(), e); continue; }
           if (ws !== sock || !s.to.size || !sends.includes(s)) continue;
           sock.send(makePiece({ fid: s.fid, to: Array.from(s.to.keys()), seq: s.next, of: s.of, size: s.file.size, type: s.file.type || "" }, body));
           tokens -= body.length;
@@ -1173,12 +1561,11 @@
       }
     } finally { pumping = false; }
   }
-  // Moved or deleted on your PC: nobody can get it now.
-  function unreadable(s, e) {
+  // Moved or deleted on your PC, or too big: nobody can get it.
+  function unreadable(fid, to, e) {
     warn("file", e);
-    if (sends.includes(s)) sends.splice(sends.indexOf(s), 1);
-    for (const id of s.to.keys()) send({ type: "nofile", fid: s.fid, to: id });
-    if (mine.delete(s.fid)) toast("Couldn't read “" + s.file.name + "” any more. Was it moved?", 4000);
+    for (const id of to) send({ type: "nofile", fid, to: id });
+    dropMine(fid, (e && e.why) || "couldn't be read. Was it moved?");
   }
 
   /* ---- getting the others' files ---- */
@@ -1189,7 +1576,12 @@
     const r = T.room;
     if (!r || !T.files) return;
     const now = Date.now();
-    const files = [r.now, ...r.queue].filter(isFile);
+    const files = [r.now, ...comingUp(r)].filter(isFile);
+    const soon = new Set(files.slice(0, 3).map(fidOf)), next = new Set(files.slice(0, 2).map(fidOf));
+    // Yours from Local Files: only what's on or next is kept in memory, and
+    // what the others may still ask for.
+    for (const fid of next) if (mine.has(fid) && !have.has(fid)) readAhead(fid);
+    for (const [fid, m] of mine) if (m.uri && !soon.has(fid)) m.file = m.out = null;
     for (const t of files.slice(0, 3)) {
       const fid = fidOf(t);
       if (t.by === T.you || have.has(fid) || loading.has(fid)) continue;
@@ -1208,7 +1600,8 @@
     }
     const keep = new Set(files.map(fidOf).concat(recent));
     for (const [fid, url] of have) {
-      if (keep.has(fid) || mine.has(fid)) continue;
+      const m = mine.get(fid);
+      if (m ? !m.uri || next.has(fid) : keep.has(fid)) continue;
       if (audio && audio.dataset.fid === fid) dropAudio();
       URL.revokeObjectURL(url);
       have.delete(fid);
@@ -1259,6 +1652,7 @@
       warn("can't play the file", audio.error && audio.error.code);
       missing.set(fid, { why: "broken", at: Date.now() }); // this Spotify can't play that kind of file
       dropAudio();
+      if (mine.has(fid)) dropMine(fid, "can't be played here"); // only found out now for one from Local Files
       if (steering()) sync();
     });
     return audio;
@@ -1308,9 +1702,15 @@
       readyFor = now.qid;
       send({ type: "ready", qid: now.qid });
     }
+    // Spotify knows the length of a local file only roughly: its owner says exactly.
+    if (a && a.readyState >= 1 && now.by === T.you && Number.isFinite(a.duration) && Math.abs(a.duration * 1000 - now.duration) > 50 && !told.has(now.qid)) {
+      told.add(now.qid);
+      send({ type: "duration", qid: now.qid, duration: Math.round(a.duration * 1000) });
+    }
     if (hold) { stopFile(); return "hold"; }
     if (!a) {
       stopFile();
+      if (now.by === T.you && mine.has(fid)) return "loading"; // being read
       const owner = r.members.find((m) => m.id === now.by);
       return missing.has(fid) || !owner || owner.id === T.you || (!owner.online && !loading.has(fid)) ? "unavailable" : "file";
     }
@@ -1437,6 +1837,15 @@
     toast("Code copied: " + fmtCode(T.room.code));
   }
 
+  function tiedView() {
+    const t = tied();
+    return t && el("div", { class: "mogg-cfg-warn mogg-tg-tied" }, el("span", { html: M.icons.info }), el("span", null, t.text),
+      el("button", {
+        type: "button", class: "mogg-btn mogg-cfg-main",
+        onclick: async (e) => { e.currentTarget.disabled = true; try { await t.free(); } catch (x) { warn("free", x); toast("That didn't work. Use Spotify's own device menu.", 4000); } setTimeout(emit, 600); },
+      }, t.button));
+  }
+
   function idleView(input) {
     const server = !!serverURL();
     const busy = T.status !== "idle";
@@ -1456,6 +1865,7 @@
           el("h3", null, "Listen together"),
           el("p", null, "Same song, same second, for everyone in the lobby. Spotify Free works too."))),
       T.note ? el("div", { class: "mogg-cfg-warn bad", role: "alert" }, el("span", { html: M.icons.info }), el("span", null, T.note)) : null,
+      wasTogether ? tiedView() : null, // you left, but Spotify itself still ties you to someone
       el("div", { class: "mogg-tg-start" },
         el("div", { class: "mogg-tg-card" },
           el("b", null, "Start a lobby"),
@@ -1475,7 +1885,7 @@
       return el("section", { class: "mogg-tg-now" },
         el("span", { class: "mogg-tg-cover none", html: IC.note }),
         el("div", { class: "mogg-tg-now-txt" },
-          el("b", null, "Nothing playing yet"),
+          el("b", null, r.ask ? "Finding similar songs …" : "Nothing playing yet"),
           el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + "." + (T.files ? " Or play an audio file from your PC." : ""))));
     }
     const can = canControl();
@@ -1503,7 +1913,8 @@
           iconBtn(paused ? IC.play : IC.pause, paused ? "Play" : "Pause", paused ? control.resume : control.pause, { class: "mogg-tg-ic main" }),
           iconBtn(IC.next, "Next", control.next, { disabled: !can }),
           el("span", { class: "mogg-tg-sync" }),
-          file ? el("span", { class: "mogg-tg-by" }, t.by === T.you ? "Your file" : by ? "A file from " + by : "A file")
+          t.auto ? el("span", { class: "mogg-tg-by", title: "Nobody picked anything more, so similar songs keep the music going." }, "Autoplay")
+            : file ? el("span", { class: "mogg-tg-by" }, t.by === T.you ? "Your file" : by ? "A file from " + by : "A file")
             : grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
             : by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null)));
   }
@@ -1557,7 +1968,7 @@
       else { rows.push(trackRow(r, t, i, acts(t))); j = i + 1; }
       i = j;
     }
-    const c = r.context;
+    const c = r.context, before = r.queue.length + (c ? c.total || 0 : 0);
     return el("section", { class: "mogg-tg-sec" },
       el("div", { class: "mogg-tg-sec-h" },
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
@@ -1570,15 +1981,20 @@
       c && c.tracks && c.tracks.length ? el("div", { class: "mogg-tg-ctx" },
         el("div", { class: "mogg-tg-ctx-h" }, "Then from ", el("b", null, c.name), " · " + c.total + (c.total === 1 ? " song" : " songs")),
         el("ol", { class: "mogg-tg-list dim" }, c.tracks.slice(0, 5).map((t, i) => trackRow(r, t, r.queue.length + i, null))),
-        c.total > 5 ? el("p", { class: "mogg-tg-more" }, "+ " + (c.total - 5) + " more") : null) : null);
+        c.total > 5 ? el("p", { class: "mogg-tg-more" }, "+ " + (c.total - 5) + " more") : null) : null,
+      r.auto.length ? el("div", { class: "mogg-tg-ctx" },
+        el("div", { class: "mogg-tg-ctx-h" }, "Then ", el("b", null, "similar songs")),
+        el("ol", { class: "mogg-tg-list dim" }, r.auto.slice(0, 3).map((t, i) => trackRow(r, t, before + i, null)))) : null);
   }
 
   function peopleView(r) {
     const host = isHost();
-    const sw = host ? el("button", {
-      type: "button", role: "switch", class: "mogg-switch", "aria-checked": String(!!r.settings.guestsControl), "aria-labelledby": "mogg-tg-ctl-label",
-      onclick: () => command({ type: "setting", key: "guestsControl", value: !r.settings.guestsControl }),
-    }) : null;
+    const setting = (key, on, label) => el("div", { class: "mogg-tg-set" },
+      el("button", {
+        type: "button", role: "switch", class: "mogg-switch", "aria-checked": String(on), "aria-labelledby": "mogg-tg-set-" + key,
+        onclick: () => command({ type: "setting", key, value: !on }),
+      }),
+      el("span", { id: "mogg-tg-set-" + key }, label));
     return el("section", { class: "mogg-tg-sec" },
       el("div", { class: "mogg-tg-sec-h" }, el("h3", null, "Listeners", el("span", null, String(r.members.length)))),
       el("ul", { class: "mogg-tg-people" }, r.members.map((m) => el("li", { class: "mogg-tg-person" + (m.online ? "" : " off") },
@@ -1589,8 +2005,9 @@
         host && m.id !== T.you ? el("div", { class: "mogg-tg-acts" },
           iconBtn(IC.crown, "Make " + m.name + " the host", () => command({ type: "host", member: m.id })),
           confirmBtn("kick:" + m.id, IC.x, "Remove " + m.name + " from the lobby", "Remove?", () => command({ type: "kick", member: m.id }))) : null))),
+      host && T.autoplay ? setting("autoplay", r.settings.autoplay !== false, "Keep playing similar songs when the queue is empty") : null,
       host
-        ? el("div", { class: "mogg-tg-set" }, sw, el("span", { id: "mogg-tg-ctl-label" }, "Everyone can play, pause and skip"))
+        ? setting("guestsControl", !!r.settings.guestsControl, "Everyone can play, pause and skip")
         : el("p", { class: "mogg-tg-hint" }, r.settings.guestsControl ? "Everyone can play, pause and skip." : "Only the host controls playback. You can still add songs to the queue."));
   }
 
@@ -1605,6 +2022,7 @@
           el("span", { class: "mogg-tg-stack" }, online.slice(0, 5).map(face)),
           el("span", null, online.length <= 1 ? "Just you so far" : online.length + " listening")),
         el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost mogg-tg-leave", onclick: leave }, el("span", { class: "i", html: IC.leave }), "Leave")),
+      tiedView(),
       nowView(r),
       queueView(r),
       peopleView(r));
@@ -1635,7 +2053,10 @@
         if (input.value !== f) input.value = f;
       },
     });
+    let tie = "";
     const progress = () => {
+      const t = tied(), key = t ? t.key : "";
+      if (key !== tie) { tie = key; draw(); return; }
       const r = T.room;
       if (!r || !r.now) return;
       const p = expected(r), d = r.now.duration;
@@ -1690,10 +2111,12 @@
 .mogg-tg-join .mogg-btn{height:38px}
 .mogg-tg-foot{margin:0;font-size:12.5px;line-height:1.5;color:var(--mh-sub)}
 .mogg-tg .mogg-cfg-warn{margin:0}
+.mogg-tg-tied>span+span{flex:1 1 170px;min-width:0}
+.mogg-tg-tied .mogg-btn{flex:none;margin-left:auto}
 
 .mogg-tg-head{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:16px 18px;border-radius:14px;background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.18),rgba(var(--mh-accent-rgb),.04) 60%,var(--mh-fill));box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.22)}
 .mogg-tg-k{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mh-sub)}
-.mogg-tg-code{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:10px;margin-top:2px;border-radius:6px;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:26px;font-weight:800;letter-spacing:.06em;color:var(--mh-text)}
+.mogg-tg-code{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:10px;margin-top:2px;border-radius:6px;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:26px;font-weight:800;letter-spacing:.06em;white-space:nowrap;color:var(--mh-text)}
 .mogg-tg-code.static{cursor:default;display:block}
 .mogg-tg-code:focus-visible{outline:2px solid var(--mh-accent);outline-offset:3px}
 .mogg-tg-code .i{display:grid;color:var(--mh-sub);transition:color .15s ease}
@@ -1724,7 +2147,7 @@
 .mogg-tg-bar[aria-disabled]{cursor:default}
 .mogg-tg-bar>i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:inherit;background:var(--mh-text);transition:width .5s linear}
 .mogg-tg-bar:hover>i{background:var(--mh-accent)}
-.mogg-tg-ctl{display:flex;align-items:center;gap:4px;margin-top:10px;min-width:0}
+.mogg-tg-ctl{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:10px;min-width:0}
 .mogg-tg-ic{all:unset;box-sizing:border-box;cursor:pointer;flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--mh-sub);transition:color .15s ease,background-color .15s ease,transform .1s ease}
 .mogg-tg-ic:hover{color:var(--mh-text);background:var(--mh-fill2)}
 .mogg-tg-ic:active{transform:scale(.94)}
@@ -1737,7 +2160,7 @@
 .mogg-tg-sync{display:inline-flex;align-items:center;gap:7px;margin-left:10px;min-width:0;font-size:12px;font-weight:600;color:var(--mh-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mogg-tg-sync.ok::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--mh-accent);box-shadow:0 0 0 3px rgba(var(--mh-accent-rgb),.2)}
 .mogg-tg-sync.ad,.mogg-tg-sync.unavailable,.mogg-tg-sync.blocked{color:#f5a623}
-.mogg-tg-by{margin-left:auto;padding-left:10px;font-size:12px;color:var(--mh-sub);white-space:nowrap}
+.mogg-tg-by{max-width:100%;margin-left:auto;padding-left:10px;box-sizing:border-box;font-size:12px;color:var(--mh-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .mogg-tg-sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}
 .mogg-tg-sec-h h3{margin:0;font-size:16px;font-weight:800;color:var(--mh-text)}

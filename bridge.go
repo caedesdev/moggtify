@@ -1,7 +1,8 @@
 package main
 
 // The bridge lets Moggtify inside Spotify talk to the background helper:
-// update status, "Update now", the update mode and "Restart Spotify".
+// update status, "Update now", the update mode, "Restart Spotify", and songs
+// from Spotify's Local Files for a lobby (localfiles.go).
 //
 // It listens on 127.0.0.1 only and every request needs the token that is
 // baked into moggtify.js. Browsers can't reach it from other websites:
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -172,6 +174,30 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			revealFile(path)
 		}
 		b.replyWith(w, err, map[string]any{"path": path})
+	case "/v1/files":
+		// Songs from Local Files: how big they are and what kind of file.
+		if !post {
+			break
+		}
+		var body struct {
+			Files []localRef `json:"files"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body) != nil || len(body.Files) > maxLocalRefs {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		b.replyWith(w, nil, map[string]any{"files": loadLocalList().describe(body.Files)})
+	case "/v1/file":
+		// One of them, whole. Trouble is told as JSON.
+		if !post {
+			break
+		}
+		var ref localRef
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&ref) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		b.sendLocalFile(w, ref)
 	case "/v1/restart":
 		if !post {
 			break
@@ -188,6 +214,25 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !post && r.URL.Path != "/v1/status" {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (b *bridge) sendLocalFile(w http.ResponseWriter, ref localRef) {
+	path, st, err := loadLocalList().find(ref)
+	if err != nil {
+		b.reply(w, err)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		b.reply(w, errLocalMissing)
+		return
+	}
+	defer f.Close()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute)) // big files take longer than other answers
+	w.Header().Set("Content-Type", audioKind(path))
+	w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.CopyN(w, f, st.Size())
 }
 
 func (b *bridge) reply(w http.ResponseWriter, err error) { b.replyWith(w, err, nil) }

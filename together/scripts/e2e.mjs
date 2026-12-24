@@ -1,8 +1,8 @@
 // End-to-end check against a running lobby server.
 //   npx wrangler dev --port 8787        (in another terminal)
 //   node scripts/e2e.mjs ws://127.0.0.1:8787
-// Several fake listeners create, join, queue, pause, pass a file on, get
-// kicked and leave.
+// Several fake listeners create, join, queue, pause, find similar songs, pass
+// a file on, get kicked and leave.
 import assert from "node:assert/strict";
 import { makePiece, readPiece } from "../src/room.js";
 
@@ -32,7 +32,7 @@ function client(path, name, k) {
     get closed() { return closed; },
     opened: new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); }),
     send(msg) { ws.send(JSON.stringify(msg)); },
-    hello() { c.send({ type: "hello", key: k, name, v: 2 }); },
+    hello() { c.send({ type: "hello", key: k, name, v: 3 }); },
     piece(head, bytes) { ws.send(makePiece(head, new Uint8Array(bytes))); },
     // Next message matching fn (by type when fn is a string).
     next(fn, ms = 4000) {
@@ -153,8 +153,37 @@ const moved = await B2.state((s) => s.now && s.now.uri === track(2).uri, 8000);
 assert.equal(moved.play.paused, false);
 ok("a finished song moves on by itself (server timer)");
 
+// Nothing left to play: the host is asked for similar songs, and the lobby goes on with them.
+assert.equal(health.protocol, 3);
+assert.ok(health.features.includes("autoplay"));
+A.send({ type: "clear" });
+A.send({ type: "play", track: track(20, 2500) });
+const sa = await A.state((s) => s.now && s.now.uri === track(20).uri && s.ask);
+assert.equal(sa.ask.to, wa.you);
+assert.equal(sa.ask.seeds[0].name, "Song 20");
+B2.send({ type: "suggest", id: sa.ask.id, tracks: [track(66)] }); // wasn't asked
+A.send({ type: "suggest", id: sa.ask.id, tracks: [track(20), track(30), track(31), track(32), track(33)] });
+const sl = await B2.state((s) => s.lists && s.auto && s.auto.length);
+assert.deepEqual(sl.auto.map((t) => t.name), ["Song 30", "Song 31", "Song 32", "Song 33"]);
+assert.equal(sl.ask, null);
+const on = await B2.state((s) => s.now && s.now.uri === track(30).uri, 8000);
+assert.equal(on.now.auto, true);
+assert.equal(on.play.paused, false);
+ok("the queue is empty → similar songs keep the music going");
+
+A.send({ type: "setting", key: "autoplay", value: false });
+const off = await B2.state((s) => s.lists && s.settings.autoplay === false);
+assert.deepEqual(off.auto, []);
+A.send({ type: "next" });
+const quiet = await B2.state((s) => !s.now && s.seq > off.seq);
+assert.equal(quiet.ask, null);
+A.send({ type: "setting", key: "autoplay", value: true });
+const again = await A.state((s) => s.ask && s.seq > quiet.seq);
+A.send({ type: "suggest", id: again.ask.id, tracks: [track(40), track(41), track(42), track(43)] });
+await B2.state((s) => s.now && s.now.uri === track(40).uri);
+ok("the host switches it off and on again");
+
 // Alice plays her own file: it waits until Bob has it, then starts for both.
-assert.equal(health.protocol, 2);
 assert.ok(health.features.includes("files"));
 const fid = "e2efile000000001";
 const file = { uri: "moggtify:file:" + fid, name: "My demo", artists: "Alice", duration: 60_000, size: 6 };

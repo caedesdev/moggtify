@@ -125,6 +125,9 @@ footer .ctl{flex:1;display:flex;justify-content:center;gap:16px;align-items:cent
 </div></div></div>
 <script src="../../dist/moggtify.js"></script>
 <script>
+  if (window.__mockHelper && window.Moggtify) window.Moggtify.helper = window.__mockHelper; // reads the made-up Local Files
+</script>
+<script>
   const q = new URLSearchParams(location.search);
   document.getElementById("cover").src = window.__mockCover || "";
   setTimeout(() => {

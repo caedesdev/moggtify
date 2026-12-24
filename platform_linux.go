@@ -49,15 +49,22 @@ func openPath(p string) {
 	}
 }
 
-// defaultExportDir is the user's Downloads folder (xdg-user-dirs).
-func defaultExportDir() string {
+func defaultExportDir() string { return userFolder("XDG_DOWNLOAD_DIR", "Downloads") }
+
+func defaultMediaFolders() []string {
+	return []string{defaultExportDir(), userFolder("XDG_MUSIC_DIR", "Music")}
+}
+
+// userFolder is one of the user's own folders (xdg-user-dirs), wherever they
+// moved it.
+func userFolder(key, name string) string {
 	home := homeDir()
 	if f, err := os.Open(filepath.Join(configHome(), "user-dirs.dirs")); err == nil {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
 			k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "=")
-			if !ok || k != "XDG_DOWNLOAD_DIR" {
+			if !ok || k != key {
 				continue
 			}
 			v = strings.ReplaceAll(strings.Trim(v, `"`), "$HOME", home)
@@ -66,7 +73,7 @@ func defaultExportDir() string {
 			}
 		}
 	}
-	return filepath.Join(home, "Downloads")
+	return filepath.Join(home, name)
 }
 
 // revealFile opens the folder that holds path in the file manager.

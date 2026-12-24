@@ -25,6 +25,9 @@ func spotifyDir() string {
 }
 func spotifyExe() string { return filepath.Join(spotifyDir(), "Spotify.exe") }
 
+// spotifyDataDir holds what Spotify remembers: prefs and Users/.
+func spotifyDataDir() string { return spotifyDir() }
+
 func spotifyVersion() string { return fileVersion(spotifyExe()) }
 
 // lockedSpotify: Microsoft Store builds live in a sealed WindowsApps folder.
