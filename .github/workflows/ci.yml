@@ -51,6 +51,9 @@ jobs:
       - name: Check reading audio files
         run: node tools/check-tags.mjs
 
+      - name: Check the volume wheel
+        run: node tools/check-wheel.mjs
+
       - name: Check Moggtify Web
         run: |
           go run . --dump-userscript dist/moggtify.user.js

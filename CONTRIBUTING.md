@@ -103,6 +103,7 @@ go run . --dump-extension dist/moggtify.js
 - Colors flow through Spicetify's `--spice-*` variables; a design sets those, exactly like a Spicetify theme.
 - `node tools/check-designs.mjs` validates `runtime/themes.json`: schema and WCAG contrast for every design. CI runs it; add `--strict` to fail on advisory warnings too.
 - `node tools/check-tags.mjs` makes small audio files of every kind, broken ones too, and checks what `runtime/tags.js` reads from them. CI runs it.
+- `node tools/check-wheel.mjs` plays mouse wheels and touchpad swipes to Wheel Volume and checks how far the volume moves. CI runs it.
 - While a file plays in a lobby, `together.js` tells Spotify's player about it as a song from Local Files: it wraps `emit` of `PlayerAPI.getEvents()` and sends an `update` of its own. The preview's `mock-player.js` passes its news on the same way.
 - The bundler wraps each extra in `try/catch`, so one broken extra can't take down the others. Keep extras self-contained anyway.
 - The same runtime ships as Moggtify Web: `go run . --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.
@@ -121,10 +122,11 @@ The lobby server has its own tests: `npm test` in `together/` for the lobby rule
 
 ### Sandbox integration tests
 
-Two opt-in tests in [`sandbox_test.go`](sandbox_test.go) run the real Spicetify engine against a copy of Spotify. They never start or kill processes and download nothing.
+Three opt-in tests in [`sandbox_test.go`](sandbox_test.go) run the real Spicetify engine against a copy of Spotify. They never start or kill processes and download nothing.
 
 - `TestSandboxPatch` (`MOGG_SANDBOX=1`) writes the config, runs backup and apply, re-applies, then restores and expects a clean client.
 - `TestSandboxSpotifyUpdate` (`MOGG_SANDBOX=update`) simulates a Spotify update by dropping a fresh `xpui.spa` next to the patched client, re-applies the way Repair and the update helper do, then restores.
+- `TestSandboxStaleBackup` (`MOGG_SANDBOX=stale`) makes Spicetify refuse its own backup, as it does after Spicetify or Spotify were updated, and expects re-applying and restoring to work anyway.
 
 You need:
 
@@ -154,6 +156,9 @@ go test -run SandboxPatch -v
 $env:MOGG_SANDBOX   = "update"
 $env:MOGG_FRESH_SPA = "D:\mogg-sandbox\xpui.spa"   # the spare, un-modded xpui.spa
 go test -run SandboxSpotifyUpdate -v
+
+$env:MOGG_SANDBOX = "stale"
+go test -run SandboxStaleBackup -v
 ```
 
 ## Code style

@@ -6,7 +6,9 @@ package main
 
 import (
 	"path"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type spotifyInstall struct {
@@ -79,4 +81,42 @@ func prefsValue(text, key string) string {
 		}
 	}
 	return ""
+}
+
+// songTitle reports whether a title of Spotify's window names what's playing:
+// "Artist - Song" while it plays, "Spotify Premium" (Free, …) while it doesn't.
+func songTitle(title string) bool {
+	title = strings.TrimSpace(title)
+	return title != "" && (!strings.HasPrefix(title, "Spotify") || strings.Contains(title, " - "))
+}
+
+// playbackStatus reads what Spotify answers over MPRIS (Linux): Playing,
+// Paused or Stopped. Anything else is no answer.
+func playbackStatus(reply string) (playing, sure bool) {
+	for _, w := range strings.FieldsFunc(reply, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') }) {
+		switch w {
+		case "Playing":
+			return true, true
+		case "Paused", "Stopped":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// processAge works out how long a Linux process has been running, from
+// /proc/<pid>/stat and /proc/uptime.
+func processAge(stat, uptime string) (time.Duration, bool) {
+	// The program's name comes second, in brackets, and may contain anything.
+	f := strings.Fields(stat[strings.LastIndex(stat, ")")+1:])
+	up, _, _ := strings.Cut(uptime, " ")
+	secs, err := strconv.ParseFloat(up, 64)
+	if err != nil || len(f) < 20 {
+		return 0, false
+	}
+	start, err := strconv.ParseFloat(f[19], 64) // starttime, in 1/100 s after the system started
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration((secs - start/100) * float64(time.Second)), true
 }

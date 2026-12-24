@@ -55,13 +55,7 @@ func spotifyDataDir() string { return filepath.Dir(currentSpotify().Prefs) }
 
 // spotifyVersion comes from the prefs file: Spotify notes the version it
 // last started with.
-func spotifyVersion() string {
-	b, err := os.ReadFile(currentSpotify().Prefs)
-	if err != nil {
-		return ""
-	}
-	return prefsValue(string(b), "app.last-launched-version")
-}
+func spotifyVersion() string { return launchedVersion() }
 
 // lockedSpotify: the Snap build is read-only, Spicetify can't patch it.
 func lockedSpotify() bool {
@@ -115,6 +109,49 @@ func spotifyPIDs() []int {
 		pids = append(pids, pid)
 	}
 	return pids
+}
+
+// spotifySince is when Spotify was opened: the start of its oldest process.
+func spotifySince(pids []int) time.Time {
+	uptime, _ := os.ReadFile("/proc/uptime")
+	var oldest time.Duration
+	for _, pid := range pids {
+		stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if age, ok := processAge(string(stat), string(uptime)); ok && age > oldest {
+			oldest = age
+		}
+	}
+	return time.Now().Add(-oldest)
+}
+
+// spotifyPlaying asks Spotify itself, over the desktop's media controls
+// (MPRIS), with whichever of these tools is there.
+func spotifyPlaying([]int) (playing, sure bool) {
+	const name, object, player = "org.mpris.MediaPlayer2.spotify", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player"
+	for _, c := range [][]string{
+		{"dbus-send", "--session", "--print-reply=literal", "--reply-timeout=2000", "--dest=" + name, object, "org.freedesktop.DBus.Properties.Get", "string:" + player, "string:PlaybackStatus"},
+		{"busctl", "--user", "--timeout=2", "get-property", name, object, player, "PlaybackStatus"},
+		{"gdbus", "call", "--session", "--timeout=2", "--dest", name, "--object-path", object, "--method", "org.freedesktop.DBus.Properties.Get", player, "PlaybackStatus"},
+	} {
+		if out, err := exec.Command(c[0], c[1:]...).Output(); err == nil {
+			return playbackStatus(string(out))
+		}
+	}
+	return false, false
+}
+
+// spotifyInstalling: package managers replace the files in one go.
+func spotifyInstalling() bool { return false }
+
+// spotifyLaunched reports whether the installed version has been open before.
+// Only Spotify's prefs name a version here; a running Spotify is through with
+// starting once it has written them.
+func spotifyLaunched(since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	fi, err := os.Stat(currentSpotify().Prefs)
+	return err == nil && fi.ModTime().After(since)
 }
 
 // closeSpotify asks Spotify to quit, then makes sure it's gone.

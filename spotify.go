@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type SpotifyInfo struct {
@@ -58,6 +59,41 @@ func patchStatus() string {
 	default:
 		return "missing"
 	}
+}
+
+// launchedVersion is the version Spotify noted down when it last started.
+func launchedVersion() string {
+	b, err := os.ReadFile(filepath.Join(spotifyDataDir(), "prefs"))
+	if err != nil {
+		return ""
+	}
+	return prefsValue(string(b), "app.last-launched-version")
+}
+
+// spotifyNow is what the background helper looks at before it closes Spotify.
+type spotifyNow struct {
+	Files      time.Time // date of its interface files, another one after every update
+	Installing bool      // Spotify's own installer is at work
+	Launched   bool      // the installed version has been open before
+	Running    bool
+	Since      time.Time // when it was opened
+	Playing    bool      // music, a podcast or an ad
+	Sure       bool      // false: can't tell whether something plays
+}
+
+func lookAtSpotify() spotifyNow {
+	var s spotifyNow
+	if fi, err := os.Stat(spaPath()); err == nil {
+		s.Files = fi.ModTime()
+	}
+	pids := spotifyPIDs()
+	if s.Running = len(pids) > 0; s.Running {
+		s.Since = spotifySince(pids)
+		s.Playing, s.Sure = spotifyPlaying(pids)
+	}
+	s.Installing = spotifyInstalling()
+	s.Launched = spotifyLaunched(s.Since)
+	return s
 }
 
 // noProcessControl disables killing/starting Spotify (used by tests so a

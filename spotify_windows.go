@@ -44,6 +44,11 @@ func spotifyPIDs() []int {
 	if noProcessControl {
 		return nil
 	}
+	return processes(func(name string) bool { return strings.EqualFold(name, "Spotify.exe") })
+}
+
+// processes lists every process whose program name matches.
+func processes(match func(name string) bool) []int {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil
@@ -53,11 +58,45 @@ func spotifyPIDs() []int {
 	pe.Size = uint32(unsafe.Sizeof(pe))
 	var pids []int
 	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
-		if strings.EqualFold(windows.UTF16ToString(pe.ExeFile[:]), "Spotify.exe") {
+		if match(windows.UTF16ToString(pe.ExeFile[:])) {
 			pids = append(pids, int(pe.ProcessID))
 		}
 	}
 	return pids
+}
+
+// spotifySince is when Spotify was opened: the start of its oldest process.
+func spotifySince(pids []int) time.Time {
+	since := time.Now()
+	for _, pid := range pids {
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+		if err != nil {
+			continue
+		}
+		var start, exit, kernel, user windows.Filetime
+		if windows.GetProcessTimes(h, &start, &exit, &kernel, &user) == nil {
+			if t := time.Unix(0, start.Nanoseconds()); t.Before(since) {
+				since = t
+			}
+		}
+		windows.CloseHandle(h)
+	}
+	return since
+}
+
+// spotifyInstalling reports whether an installer of Spotify's is running: its
+// own updater (spotify_installer-1.2.3….exe) or one from the website.
+func spotifyInstalling() bool {
+	return len(processes(func(name string) bool {
+		name = strings.ToLower(name)
+		return strings.HasPrefix(name, "spotify_installer") || strings.HasPrefix(name, "spotifysetup") || strings.HasPrefix(name, "spotifyfullsetup")
+	})) > 0
+}
+
+// spotifyLaunched reports whether the installed version has been open before.
+func spotifyLaunched(time.Time) bool {
+	v := spotifyVersion()
+	return v == "" || strings.HasPrefix(launchedVersion()+".", v+".")
 }
 
 // closeSpotify terminates every Spotify process and waits until they're gone.

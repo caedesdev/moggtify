@@ -545,6 +545,9 @@
     for (const m of b.members) if (!before.has(m.id) && m.id !== T.you) toast(m.name + " joined the lobby");
     for (const m of a.members) if (!after.has(m.id) && m.id !== T.you) toast(m.name + " left the lobby");
     if (b.host === T.you && a.host !== T.you) toast("You're the host now");
+    // Somebody paused it for everyone: say who, or it looks like a fault.
+    const by = pausedBy(b);
+    if (by && by !== T.you && !pausedBy(a)) toast((who(b, by) || "Someone") + " paused the music", 4000);
     if (isFile(b.now) && b.now.by !== T.you && (!a.now || a.now.qid !== b.now.qid)) {
       const m = b.members.find((x) => x.id === b.now.by);
       toast("“" + b.now.name + "” · a file from " + (m ? m.name : "the lobby"));
@@ -1970,6 +1973,7 @@
     waiting: "The file starts for everyone once all have loaded it.",
   };
   function syncText(s) {
+    if (s === "ok" && pausedBy(T.room)) { const p = who(T.room, T.room.play.by); return p ? "Paused by " + p : "Paused"; }
     if (s !== "file") return SYNC_TEXT[s] || "";
     const t = T.room && T.room.now, d = t && loading.get(fidOf(t)), size = (d && d.size) || (t && t.size) || 0;
     return "Getting the file …" + (d && d.bytes && size ? " " + Math.min(99, Math.floor((d.bytes / size) * 100)) + "%" : "");
@@ -1996,6 +2000,8 @@
     for (const ch of m.name || "?") h = (h * 31 + ch.charCodeAt(0)) % 360;
     return el("span", { class: "mogg-tg-face", title: m.name, style: { background: "hsl(" + h + " 62% 62%)" } }, (m.name || "?").trim().charAt(0).toUpperCase() || "?");
   }
+  // Whoever pressed pause for everyone, while it's paused.
+  const pausedBy = (r) => (r && r.now && r.play && r.play.paused && r.play.by) || "";
   const who = (r, id) => { const m = r.members.find((x) => x.id === id); return m ? (m.id === T.you ? "you" : m.name) : ""; };
 
   // Two clicks for things that are hard to take back. Which button waits for
@@ -2251,7 +2257,7 @@
       const chip = root.querySelector(".mogg-tg-sync");
       if (!chip) return;
       const s = hold ? "hold" : T.sync;
-      chip.className = "mogg-tg-sync " + s;
+      chip.className = "mogg-tg-sync " + (s === "ok" && pausedBy(T.room) ? "paused" : s);
       chip.textContent = syncText(s);
       chip.title = syncTip(s);
     };

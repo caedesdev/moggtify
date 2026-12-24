@@ -384,6 +384,27 @@ test("files: nobody waits for old versions, offline listeners or forever", () =>
   assert.equal(room.play.paused, false);
 });
 
+test("playback: everyone gets to know who paused, until it goes on", () => {
+  const { room, a, b, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1), track(2)] }, t0);
+  assert.equal("by" in publicState(room, false).play, false);
+  apply(room, b, { type: "pause" }, t0 + 1_000);
+  assert.deepEqual(publicState(room, false).play, { paused: true, pos: 1_000, at: t0 + 1_000, by: b });
+  assert.equal(apply(room, a, { type: "pause" }, t0 + 2_000).changed, false); // it's paused already, by Bob
+  apply(room, a, { type: "seek", pos: 30_000 }, t0 + 3_000);
+  assert.deepEqual(room.play, { paused: true, pos: 30_000, at: t0 + 3_000, by: b }); // still his pause
+  apply(room, a, { type: "resume" }, t0 + 4_000);
+  assert.equal("by" in room.play, false);
+  apply(room, b, { type: "pause" }, t0 + 5_000);
+  apply(room, a, { type: "next" }, t0 + 6_000); // another song starts playing
+  assert.deepEqual(room.play, { paused: false, pos: 0, at: t0 + 6_000 });
+  // No songs left: the lobby stopped, nobody did.
+  apply(room, a, { type: "set", key: "autoplay", value: false }, t0 + 7_000);
+  apply(room, a, { type: "next" }, t0 + 8_000);
+  assert.equal(room.now, null);
+  assert.equal("by" in room.play, false);
+});
+
 test("files: pause, play or seek while waiting ends the wait", () => {
   const { room, a, t0 } = fileLobby();
   apply(room, a, { type: "add", tracks: [fileTrack(1)] }, t0 + 100);
@@ -396,7 +417,7 @@ test("files: pause, play or seek while waiting ends the wait", () => {
   assert.ok(room.wait);
   assert.equal(apply(room, a, { type: "pause" }, t0 + 500).changed, true);
   assert.equal(room.wait, null);
-  assert.equal(room.play.paused, true); // stays at the start
+  assert.deepEqual(room.play, { paused: true, pos: 0, at: t0 + 500, by: a }); // stays at the start
   apply(room, a, { type: "add", tracks: [fileTrack(3)] }, t0 + 600);
   apply(room, a, { type: "next" }, t0 + 700);
   apply(room, a, { type: "seek", pos: 30_000 }, t0 + 800);

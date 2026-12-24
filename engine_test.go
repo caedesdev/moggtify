@@ -196,11 +196,18 @@ func TestRestoreVanillaFromBackupWithoutEngine(t *testing.T) {
 	bak := filepath.Join(spiceStateDir(), "Backup", "xpui.spa")
 	_ = os.MkdirAll(filepath.Dir(bak), 0o755)
 	_ = os.WriteFile(bak, []byte("vanilla"), 0o644)
+	// Spotify's login page comes as a second file.
+	login := filepath.Join(appsDir(), "login")
+	_ = os.MkdirAll(login, 0o755)
+	_ = os.WriteFile(filepath.Join(filepath.Dir(bak), "login.spa"), []byte("vanilla login"), 0o644)
 	if err := restoreVanilla(); err != nil {
 		t.Fatal(err)
 	}
 	if s := patchStatus(); s != "clean" {
 		t.Fatalf("after restore: %s", s)
+	}
+	if b, _ := os.ReadFile(login + ".spa"); string(b) != "vanilla login" || exists(login) {
+		t.Fatal("the login page must be put back, too")
 	}
 	// And without any backup it must refuse instead of pretending.
 	_ = os.Remove(spaPath())

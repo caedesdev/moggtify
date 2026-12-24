@@ -138,3 +138,65 @@ func TestSandboxSpotifyUpdate(t *testing.T) {
 		t.Fatalf("after restore: %s", s)
 	}
 }
+
+// TestSandboxStaleBackup: Spicetify refuses to apply or restore when it was
+// updated since it made its backup, or when it noted down another Spotify
+// version. Repair and Delete have to work anyway.
+//
+//	MOGG_SANDBOX=stale ... go test -run SandboxStaleBackup -v
+func TestSandboxStaleBackup(t *testing.T) {
+	if os.Getenv("MOGG_SANDBOX") != "stale" {
+		t.Skip("set MOGG_SANDBOX=stale")
+	}
+	if os.Getenv("SPICETIFY_STATE") == "" || os.Getenv("SPICETIFY_CONFIG") == "" || os.Getenv("MOGG_SPOTIFY_DIR") == "" {
+		t.Fatal("set SPICETIFY_CONFIG, SPICETIFY_STATE and MOGG_SPOTIFY_DIR so nothing real is touched")
+	}
+	noProcessControl = true
+	note := func(key, value string) {
+		t.Helper()
+		b, err := os.ReadFile(spiceConfigFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(b), "\n")
+		in := false
+		for i, l := range lines {
+			if strings.HasPrefix(l, "[") {
+				in = strings.HasPrefix(l, "[Backup]")
+			} else if k, _, ok := strings.Cut(l, "="); ok && in && strings.TrimSpace(k) == key {
+				lines[i] = key + " = " + value
+			}
+		}
+		if err := os.WriteFile(spiceConfigFile(), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := readSpiceConfig()["Backup"][key]; got != value {
+			t.Fatalf("setup: %s = %q", key, got)
+		}
+	}
+	if err := writeEngineConfig(defaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch(nil, false); err != nil {
+		t.Fatalf("initial patch: %v", err)
+	}
+	for _, key := range []string{"with", "version"} {
+		note(key, "1.0.0")
+		if _, err := runSpice("apply", "-q", "--no-restart"); err == nil {
+			t.Fatalf("%s: Spicetify doesn't refuse any more, this test has no point", key)
+		}
+		if err := patch(nil, false); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if v := readSpiceConfig()["Backup"][key]; v == "1.0.0" || v == "" {
+			t.Fatalf("%s is still %q", key, v)
+		}
+	}
+	note("version", "1.0.0")
+	if err := restoreVanilla(); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if s := patchStatus(); s != "clean" {
+		t.Fatalf("after restore: %s", s)
+	}
+}

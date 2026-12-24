@@ -657,6 +657,15 @@ func checkSpotify() error {
 // launchAlways starts Spotify at the end even if it wasn't running (the
 // loader); otherwise Spotify only comes back if it was open (the watcher).
 func setupAll(cfg *Config, p progressFn, launchAlways bool) error {
+	if err := prepareSetup(cfg, p); err != nil {
+		return err
+	}
+	return patch(p, launchAlways)
+}
+
+// prepareSetup is the part of setupAll that leaves Spotify alone: engine,
+// Marketplace and config.
+func prepareSetup(cfg *Config, p progressFn) error {
 	if p == nil {
 		p = noProgress
 	}
@@ -694,11 +703,10 @@ func setupAll(cfg *Config, p progressFn, launchAlways bool) error {
 		return err
 	}
 	p("config", "done", "")
-
-	return patch(p, launchAlways)
+	return nil
 }
 
-// patch runs backup/apply depending on Spotify's current state.
+// patch closes Spotify, mods it and starts it again.
 func patch(p progressFn, launchAlways bool) error {
 	if p == nil {
 		p = noProgress
@@ -714,18 +722,11 @@ func patch(p progressFn, launchAlways bool) error {
 	p("close", "done", "")
 
 	p("patch", "run", "")
-	var err error
-	if exists(spaPath()) {
-		// Vanilla client (first install or Spotify just updated).
-		_, err = runSpice("backup", "apply", "-q", "--no-restart")
-	} else {
-		_, err = runSpice("apply", "-q", "--no-restart")
-	}
-	if err != nil {
+	if err := applyMod(); err != nil {
+		if wasRunning {
+			_ = startSpotify() // never leave the user without music
+		}
 		return err
-	}
-	if s := patchStatus(); s != "patched" {
-		return fmt.Errorf("Spotify could not be patched (state: %s). Try again after Spotify fully started once.", s)
 	}
 	p("patch", "done", "")
 
@@ -742,6 +743,55 @@ func patch(p progressFn, launchAlways bool) error {
 	return nil
 }
 
+// applyMod runs Spicetify's backup/apply depending on Spotify's current state.
+func applyMod() error {
+	if !exists(spaPath()) {
+		// Modded already. Spicetify refuses to go on when it was updated since,
+		// or noted down another Spotify version: start over from the original.
+		if _, err := runSpice("apply", "-q", "--no-restart"); err != nil {
+			if spiceBackupSpa() == "" {
+				return err
+			}
+			if err := putBackOriginal(); err != nil {
+				return err
+			}
+		}
+	}
+	if exists(spaPath()) {
+		// Vanilla client: first install, or Spotify just updated.
+		if _, err := runSpice("backup", "apply", "-q", "--no-restart"); err != nil {
+			return err
+		}
+	}
+	if s := patchStatus(); s != "patched" {
+		return fmt.Errorf("Spotify could not be patched (state: %s). Try again after Spotify fully started once.", s)
+	}
+	return nil
+}
+
+// putBackOriginal restores Spotify's interface files from Spicetify's backup
+// by hand.
+func putBackOriginal() error {
+	dir := filepath.Dir(spiceBackupSpa())
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		name, ok := strings.CutSuffix(f.Name(), ".spa")
+		if !ok {
+			continue
+		}
+		if err := copyFile(filepath.Join(dir, f.Name()), filepath.Join(appsDir(), f.Name())); err != nil {
+			return err
+		}
+		if err := removeAll(filepath.Join(appsDir(), name)); err != nil { // the modded copy
+			return err
+		}
+	}
+	return nil
+}
+
 // restoreVanilla removes every Spicetify modification from Spotify.
 func restoreVanilla() error {
 	switch patchStatus() {
@@ -753,20 +803,17 @@ func restoreVanilla() error {
 		// would downgrade the interface, so just remove the leftovers.
 		return removeAll(xpuiDir())
 	}
+	err := errors.New("Spotify is modded but neither the engine nor a backup is left. Reinstall Spotify from spotify.com to get the original back.")
 	if spiceExe() != "" {
-		if _, err := runSpice("restore", "-q", "--no-restart"); err != nil {
-			return err
-		}
-	} else if bak := spiceBackupSpa(); bak != "" {
-		// Engine gone but its backup is still there: put it back by hand.
-		if err := copyFile(bak, spaPath()); err != nil {
-			return err
-		}
-		if err := removeAll(xpuiDir()); err != nil {
-			return err
-		}
-	} else {
-		return errors.New("Spotify is modded but neither the engine nor a backup is left. Reinstall Spotify from spotify.com to get the original back.")
+		_, err = runSpice("restore", "-q", "--no-restart")
+	}
+	if err != nil && spiceBackupSpa() != "" {
+		// The engine is gone, or doesn't take its own backup any more (made
+		// with another version): put it back by hand.
+		err = putBackOriginal()
+	}
+	if err != nil {
+		return err
 	}
 	if s := patchStatus(); s != "clean" {
 		return fmt.Errorf("Spotify could not be restored (state: %s). Close Spotify completely and try again.", s)

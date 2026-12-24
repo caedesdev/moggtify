@@ -176,8 +176,10 @@ export function position(room, now) {
   return Math.max(0, Math.round(d ? Math.min(p, d) : p));
 }
 
-function setPlay(room, now, paused, pos) {
-  room.play = { paused: !!paused, pos: Math.max(0, Math.round(pos)), at: now };
+// `by`: who pressed pause. Without it, the lobby itself stopped (no songs left,
+// a file that waits for everyone).
+function setPlay(room, now, paused, pos, by) {
+  room.play = { paused: !!paused, pos: Math.max(0, Math.round(pos)), at: now, ...(paused && by ? { by } : null) };
 }
 
 function touch(room, now) { room.touched = now; }
@@ -460,9 +462,9 @@ export function apply(room, memberId, msg, now) {
     }
     case "pause": {
       if (!control) return err("not_allowed");
-      if (room.wait) { room.wait = null; break; } // stays paused at the start, waits no more
-      if (!room.now || room.play.paused) { out.changed = false; break; }
-      setPlay(room, now, true, position(room, now));
+      if (!room.now || (room.play.paused && !room.wait)) { out.changed = false; break; }
+      room.wait = null; // a file that waited stays paused at the start
+      setPlay(room, now, true, position(room, now), me.id);
       break;
     }
     case "resume": {
@@ -486,7 +488,7 @@ export function apply(room, memberId, msg, now) {
       if (!Number.isFinite(p)) return err("bad_request");
       const d = room.now.duration;
       room.wait = null;
-      setPlay(room, now, room.play.paused, Math.max(0, d ? Math.min(p, d) : p));
+      setPlay(room, now, room.play.paused, Math.max(0, d ? Math.min(p, d) : p), room.play.by);
       break;
     }
     case "next": {
@@ -500,7 +502,7 @@ export function apply(room, memberId, msg, now) {
       if (!control) return err("not_allowed");
       if (!room.history.length || (room.now && position(room, now) > 3000)) {
         if (!room.now) { out.changed = false; break; }
-        setPlay(room, now, room.play.paused, 0); // like Spotify: back to the start first
+        setPlay(room, now, room.play.paused, 0, room.play.by); // like Spotify: back to the start first
         break;
       }
       const prev = room.history.pop();

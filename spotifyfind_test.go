@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPickSpotify(t *testing.T) {
@@ -63,6 +64,51 @@ func TestPrefsValue(t *testing.T) {
 	}
 	if v := prefsValue(prefs, "missing"); v != "" {
 		t.Errorf("got %q", v)
+	}
+}
+
+func TestSongTitle(t *testing.T) {
+	for title, want := range map[string]bool{
+		"":                             false,
+		"Spotify":                      false,
+		"Spotify Free":                 false,
+		"Spotify Premium":              false,
+		"Some Artist - Some Song":      true,
+		"Spotify Singles - Some Song":  true,
+		"Advertisement":                true,
+		"  Spotify Premium  ":          false,
+		"Künstler, Noch Einer - Lied!": true,
+	} {
+		if got := songTitle(title); got != want {
+			t.Errorf("songTitle(%q) = %v", title, got)
+		}
+	}
+}
+
+func TestPlaybackStatus(t *testing.T) {
+	for reply, want := range map[string][2]bool{
+		"   variant       Playing\n": {true, true},   // dbus-send
+		"s \"Paused\"\n":             {false, true},  // busctl
+		"(<'Playing'>,)\n":           {true, true},   // gdbus
+		"(<'Stopped'>,)\n":           {false, true},  //
+		"":                           {false, false}, //
+		"something else":             {false, false}, //
+	} {
+		if playing, sure := playbackStatus(reply); playing != want[0] || sure != want[1] {
+			t.Errorf("playbackStatus(%q) = %v, %v", reply, playing, sure)
+		}
+	}
+}
+
+func TestProcessAge(t *testing.T) {
+	stat := "4242 (spot) ify) S 1 4242 4242 0 -1 4194560 90312 0 512 0 2817 602 0 0 20 0 48 0 1234500 5234532352 81234 18446744073709551615 1 1 0 0 0 0 0 4096 81928 0 0 0 17 3 0 0 0 0 0\n"
+	if age, ok := processAge(stat, "13000.50 40000.10\n"); !ok || age.Round(time.Millisecond) != 655500*time.Millisecond {
+		t.Errorf("got %v, %v", age, ok)
+	}
+	for _, bad := range []string{"", "4242 (spotify) S 1 2 3", "nonsense"} {
+		if _, ok := processAge(bad, "13000.50 40000.10"); ok {
+			t.Errorf("processAge(%q) must fail", bad)
+		}
 	}
 }
 

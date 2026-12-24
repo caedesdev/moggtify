@@ -11,6 +11,12 @@ bin=$(realpath "${1:-dist/Moggtify-linux-amd64}")
 app=~/.local/share/moggtify/bin/moggtify
 spotify=/usr/share/spotify
 work=$(mktemp -d)
+# The helper asks Spotify over the desktop's media controls whether it plays.
+# There's no desktop here, so this file answers.
+mkdir "$work/bin"
+printf '#!/bin/sh\ncat "%s"\n' "$work/playback" > "$work/bin/dbus-send"
+chmod +x "$work/bin/dbus-send"
+export PATH="$work/bin:$PATH"
 step=0
 ok() { step=$((step + 1)); printf '%2d. ok  %s\n' "$step" "$*"; }
 fail() {
@@ -110,6 +116,22 @@ ok "window: state, token and origin checks, one window only, quit"
 sudo dpkg -i "$deb" >/dev/null
 waitfor 150 modded || { status; fail "the helper didn't switch the mod back on"; }
 ok "the helper switches the mod back on after a Spotify update"
+
+# Another update while Spotify is open and plays: the helper leaves it alone
+# until the music has been off for a minute. Nobody can sign in to Spotify
+# here, so a program of that name stands in for it.
+cp /bin/bash "$work/spotify"
+"$work/spotify" -c 'sleep 600; true' &
+player=$!
+echo "variant Playing" > "$work/playback"
+sudo dpkg -i "$deb" >/dev/null
+sleep 75
+if gone "$player"; then fail "the helper closed Spotify in the middle of a song"; fi
+if modded; then fail "modded while Spotify runs"; fi
+echo "variant Paused" > "$work/playback"
+waitfor 150 modded || { status; fail "the helper didn't go on after the music stopped"; }
+waitfor 10 gone "$player" || fail "Spotify wasn't restarted"
+ok "the helper waits until nothing plays"
 
 # The same by hand: helper off, update, repair.
 pkill -TERM -f "$app --background" || fail "no helper to stop"

@@ -2,6 +2,13 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## Unreleased
+
+- After a Spotify update, Moggtify no longer restarts Spotify while you're listening. It does that right when Spotify opens, or once nothing has played for a minute. And if setting up fails, Spotify isn't closed again every few minutes.
+- Listen together: when somebody pauses the music for everyone, the others see who it was.
+- Wheel Volume: a swipe on a touchpad no longer takes the volume all the way down. One swipe changes it by 20 % at most, and swiping sideways leaves it alone.
+- Fixed: Repair could fail after a new version of Spicetify had come out.
+
 ## 1.9.3
 
 - Listen together: when one of your own files plays, Spotify's player shows it for everyone in the lobby, with cover, title, artist and time. The time bar and the buttons there move the file.

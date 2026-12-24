@@ -9,6 +9,7 @@ import (
 // all the time and
 //
 //   - re-applies everything when a Spotify update replaced the modded client,
+//     without cutting off the music (reapply.go),
 //   - looks for new Moggtify releases (shortly after login, then every 6 h)
 //     and installs them when updates are set to automatic,
 //   - finishes an update that needed a full apply once Spotify is closed,
@@ -20,6 +21,8 @@ import (
 const (
 	firstUpdateCheck = 45 * time.Second
 	updateInterval   = 6 * time.Hour
+	checkInterval    = 30 * time.Second
+	glanceInterval   = 5 * time.Second // for a Spotify update, best noticed right when it opens
 )
 
 func runBackgroundWatcher() {
@@ -46,7 +49,8 @@ func runBackgroundWatcher() {
 		defer srv.Close()
 	}
 
-	lastAttempt := time.Time{}
+	updated := newReapplier()
+	var pendingFailed time.Time
 	nextUpdateCheck := time.Now().Add(firstUpdateCheck)
 	check := func() bool {
 		cfg := loadConfig()
@@ -54,31 +58,17 @@ func runBackgroundWatcher() {
 			return false // turned off or restored – nothing to watch
 		}
 		status := patchStatus()
-		if (status == "clean" || status == "outdated") && time.Since(lastAttempt) > 10*time.Minute {
-			lastAttempt = time.Now()
-			// Let a running updater finish writing files first.
-			time.Sleep(5 * time.Second)
-			wasRunning := len(spotifyPIDs()) > 0
-			err := withEngineLock(time.Second, func() error {
-				// Re-check under the lock: the loader may have just fixed it.
-				if st := patchStatus(); st != "clean" && st != "outdated" {
-					return nil
-				}
-				return setupAll(&cfg, nil, false)
-			})
-			if err == nil {
-				cfg.PendingApply = false
-				_ = saveConfig(cfg)
-			} else {
+		if status == "clean" || status == "outdated" {
+			if err := updated.step(prepareReapply, reapply); err != nil {
 				onReapplyFailed(err)
-				if wasRunning && len(spotifyPIDs()) == 0 {
-					_ = startSpotify() // never leave the user without music
-				}
 			}
-		} else if cfg.PendingApply && status == "patched" && len(spotifyPIDs()) == 0 {
+		} else {
+			updated.reset()
+		}
+		if cfg.PendingApply && status == "patched" && len(spotifyPIDs()) == 0 && time.Since(pendingFailed) > retryClosed {
 			// An update went live while Spotify was open and needs one full
 			// apply; Spotify is closed now, so nobody notices.
-			_ = withEngineLock(time.Second, func() error {
+			err := withEngineLock(time.Second, func() error {
 				c := loadConfig()
 				if !c.PendingApply || len(spotifyPIDs()) > 0 {
 					return nil
@@ -89,6 +79,9 @@ func runBackgroundWatcher() {
 				c.PendingApply = false
 				return saveConfig(c)
 			})
+			if err != nil && err != errEngineBusy {
+				pendingFailed = time.Now()
+			}
 		}
 		if cfg.UpdateMode != UpdateOff && time.Now().After(nextUpdateCheck) {
 			nextUpdateCheck = time.Now().Add(updateInterval)
@@ -97,21 +90,55 @@ func runBackgroundWatcher() {
 		return true
 	}
 
-	if !check() {
-		return
-	}
+	var checked time.Time
 	for {
-		if h.wait(30 * time.Second) {
+		// Spotify's original interface file is back: that's an update.
+		if time.Since(checked) >= checkInterval || exists(spaPath()) {
+			checked = time.Now()
+			if !check() {
+				return
+			}
+		}
+		if h.wait(glanceInterval) {
 			if handedOver.Load() {
 				// Give the bridge a moment to tell Spotify what's happening.
 				time.Sleep(time.Second)
 			}
 			return
 		}
-		if !check() {
-			return
-		}
 	}
+}
+
+// prepareReapply gets everything ready for an updated Spotify, which keeps
+// running meanwhile.
+func prepareReapply() error {
+	return withEngineLock(time.Second, func() error {
+		cfg := loadConfig()
+		owned := cfg.EngineOwned
+		err := prepareSetup(&cfg, nil)
+		if cfg.EngineOwned != owned {
+			_ = saveConfig(cfg)
+		}
+		if err != nil {
+			return err
+		}
+		return prepareSpotifyFiles()
+	})
+}
+
+// reapply closes Spotify and mods it again.
+func reapply() error {
+	return withEngineLock(time.Second, func() error {
+		// The loader may have just done it.
+		if st := patchStatus(); st == "clean" || st == "outdated" {
+			if err := patch(nil, false); err != nil {
+				return err
+			}
+		}
+		cfg := loadConfig()
+		cfg.PendingApply = false
+		return saveConfig(cfg)
+	})
 }
 
 // restartWithApply is the bridge's "Restart Spotify": a full apply, then
@@ -120,7 +147,6 @@ func restartWithApply() error {
 	return withEngineLock(2*time.Minute, func() error {
 		cfg := loadConfig()
 		if err := syncAndPatch(cfg, true); err != nil {
-			_ = startSpotify()
 			return err
 		}
 		cfg.PendingApply = false

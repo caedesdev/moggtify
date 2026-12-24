@@ -184,7 +184,7 @@ A download that doesn't match its checksum is thrown away. Versions before 1.2.0
 
 <br>
 
-Moggtify's update helper starts when you log in, notices when a Spotify update replaces the patched client and re-applies everything on its own. If Spotify is open at that moment, it restarts once. If that didn't work, open Moggtify and click **Repair**.
+Moggtify's update helper starts when you log in, notices when a Spotify update replaces the patched client and re-applies everything on its own. Spotify restarts once for that: right after it opened or, if you're already listening, once nothing has played for a minute. A song is never cut off. If you don't want to wait, or if it didn't work, open Moggtify and click **Repair**.
 
 On Linux, an update through your package manager or Flathub hands Spotify's files back to the system. Then the helper can't fix it without your password: it shows a notification, and **Repair** (or `moggtify repair`) switches the mod back on.
 
@@ -240,7 +240,7 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The music goes on.** When the queue is empty, the lobby plays songs like the last ones, from Spotify's song radio. After a file of your own, Moggtify searches Spotify for its title to find something similar. The host can switch this off on the tab.
 - **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop audio files on the tab. MP3, M4A, OGG, WAV and FLAC work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
-- **The host decides** whether everyone can play, pause and skip, or only the host. Guests can always add to the queue, and their pause button then pauses just for them.
+- **The host decides** whether everyone can play, pause and skip, or only the host. When somebody pauses, the others see who it was. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 - **Leaving** stops the lobby's song for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the tab says so and has a button to end that.
 
@@ -281,7 +281,7 @@ flowchart LR
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
 5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon in the top bar. The Hub renders into it, Marketplace included, so moggtify.js hides the Marketplace's own top-bar icon.
 6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second. When the queue is empty, the server asks one listener's Moggtify for similar songs, which it gets from Spotify. Audio files a listener adds go piece by piece from their Moggtify through the server to the others, who play them from memory.
-7. **The update helper** (`Moggtify.exe --background`) starts when you log in, checks every 30 seconds whether a Spotify update replaced the patched client, and re-applies everything when it did. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused. For Listen together it also reads songs from Spotify's Local Files, which a page can't: audio files only, and only from Downloads, Music and the folders of songs in Spotify's list.
+7. **The update helper** (`Moggtify.exe --background`) starts when you log in, notices within seconds when a Spotify update replaced the patched client, and re-applies everything as soon as nothing is playing. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused. For Listen together it also reads songs from Spotify's Local Files, which a page can't: audio files only, and only from Downloads, Music and the folders of songs in Spotify's list.
 
 <details>
 <summary><b>Where things live</b></summary>
@@ -423,7 +423,7 @@ runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.j
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
-tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, linux-e2e.sh,
+tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, check-wheel.mjs, linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
                     check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)

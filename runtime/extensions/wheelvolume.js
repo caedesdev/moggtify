@@ -3,8 +3,11 @@ Moggtify.extension({
   id: "wheelvolume",
   start(ctx) {
     const { M } = ctx;
-    const STEP = 0.04;
+    const STEP = 0.04;  // one notch of a mouse wheel
+    const SWIPE = 0.2;  // the most one swipe on a touchpad changes
+    const PAUSE = 160;  // ms without an event: what comes next is a new turn or swipe
     let hud = null, hideT = 0;
+    let vol = 0, from = 0, sent = 0, swipe = false, lastAt = 0;
 
     function showHud(v) {
       if (!hud || !hud.isConnected) {
@@ -20,15 +23,35 @@ Moggtify.extension({
       hideT = setTimeout(() => hud && hud.classList.remove("show"), 900);
     }
 
+    // Whole notches of a mouse wheel, 0 for a touchpad or a finely stepped wheel.
+    function notches(e) {
+      const w = Math.abs(e.wheelDeltaY || 0);
+      const n = e.deltaMode ? Math.max(1, Math.round(Math.abs(e.deltaY) / 3)) : w % 120 ? 0 : w / 120; // Firefox counts lines
+      return Math.sign(e.deltaY) * n;
+    }
+
+    // A mouse sends one event per notch. A touchpad sends dozens for one swipe,
+    // many of them after the fingers are gone: those count by how far they go,
+    // and one swipe changes the volume by a fifth at most.
     function onWheel(e) {
       const bar = e.target.closest && e.target.closest('[data-testid="now-playing-bar"], .Root__now-playing-bar');
-      if (!bar || e.ctrlKey) return;
-      const v = M.Player.getVolume();
-      if (v == null) return;
+      if (!bar || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // sideways isn't for us
+      const now = Date.now(), n = notches(e);
+      if (now - lastAt > PAUSE) {
+        const v = M.Player.getVolume();
+        if (v == null) return;
+        vol = from = v; sent = Math.round(v * 100); swipe = false;
+      }
+      lastAt = now;
       e.preventDefault();
-      const next = Math.max(0, Math.min(1, v + (e.deltaY < 0 ? STEP : -STEP)));
-      M.Player.setVolume(next);
-      showHud(next);
+      if (e.target.closest('[data-testid="volume-bar"]')) e.stopPropagation(); // Spotify's slider has a wheel of its own
+      if (!n) swipe = true;
+      vol = Math.max(0, Math.min(1, vol - (n || e.deltaY / 100) * STEP));
+      // Loud to silent takes a second swipe.
+      if (swipe) vol = Math.max(from - SWIPE, from > STEP + 0.005 ? STEP : 0, Math.min(from + SWIPE, vol));
+      const pct = Math.round(vol * 100);
+      if (pct !== sent) { sent = pct; M.Player.setVolume(vol); }
+      showHud(vol);
     }
 
     ctx.style(`

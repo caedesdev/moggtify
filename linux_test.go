@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallAppLinux(t *testing.T) {
@@ -123,5 +124,57 @@ func TestPrepareWritableSpotify(t *testing.T) {
 	defer os.Chmod(spaPath(), 0o644)
 	if spotifyWritable() {
 		t.Fatal("a read-only file in Apps/ must be noticed")
+	}
+}
+
+func TestSpotifyPlayingAsksTheDesktop(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if _, sure := spotifyPlaying(nil); sure {
+		t.Fatal("without a tool to ask there's no answer")
+	}
+	tool := func(name, script string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool("dbus-send", `echo "   variant       Playing"`)
+	if playing, sure := spotifyPlaying(nil); !playing || !sure {
+		t.Fatalf("dbus-send says it plays: %v, %v", playing, sure)
+	}
+	tool("dbus-send", "exit 1")
+	tool("gdbus", `echo "(<'Paused'>,)"`)
+	if playing, sure := spotifyPlaying(nil); playing || !sure {
+		t.Fatalf("gdbus says it's paused: %v, %v", playing, sure)
+	}
+}
+
+func TestSpotifySince(t *testing.T) {
+	time.Sleep(100 * time.Millisecond)
+	if age := time.Since(spotifySince([]int{os.Getpid()})); age < 80*time.Millisecond || age > 30*time.Minute {
+		t.Fatalf("this test has been running for %v?", age)
+	}
+}
+
+func TestSpotifyLaunched(t *testing.T) {
+	fakeEnv(t)
+	prefs := currentSpotify().Prefs
+	_ = os.MkdirAll(filepath.Dir(prefs), 0o755)
+	_ = os.WriteFile(prefs, []byte("app.last-launched-version=\"1.3.4.258\"\n"), 0o644)
+	opened := time.Now()
+	for _, c := range []struct {
+		written, since time.Time
+		want           bool
+	}{
+		{opened.Add(-time.Hour), time.Time{}, true}, // closed
+		{opened.Add(-time.Hour), opened, false},     // still starting
+		{opened.Add(3 * time.Second), opened, true},
+	} {
+		if err := os.Chtimes(prefs, c.written, c.written); err != nil {
+			t.Fatal(err)
+		}
+		if got := spotifyLaunched(c.since); got != c.want {
+			t.Errorf("written %v, opened %v: %v", c.written, c.since, got)
+		}
 	}
 }
