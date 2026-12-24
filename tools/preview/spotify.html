@@ -37,7 +37,8 @@ body{margin:0;height:100%;display:flex;flex-direction:column;overflow:hidden;col
 .main-trackList-trackListRow{display:flex;gap:16px;align-items:center;height:48px;padding:0 16px;border-radius:var(--encore-corner-radius-base);color:var(--text-subdued)}
 .main-trackList-trackListRow:hover,.main-trackList-trackListRow.hover{background-color:rgba(var(--spice-rgb-text),.1)}
 .main-trackList-trackListRow b{color:var(--text-base);font-weight:500}
-.main-trackList-trackListRow.playing b{color:var(--text-bright-accent)}
+.encore-dark-theme .encore-bright-accent-set{--background-base:var(--spice-button-active)}
+.main-trackList-trackListRow .encore-internal-color-text-bright-accent{color:var(--text-bright-accent)}
 /* preview-only furniture */
 .main-globalNav-historyButtons{display:flex;gap:4px}
 .round{width:32px;height:32px;border-radius:50%;background:var(--background-elevated-base);display:grid;place-items:center;color:var(--text-subdued);border:0}
@@ -54,7 +55,7 @@ h1{font-size:30px;margin:8px 0 16px}
 .cards{display:flex;gap:16px}
 .main-card-card i{display:block;aspect-ratio:1;border-radius:var(--card-image-radius,6px);background:linear-gradient(135deg,var(--spice-highlight-elevated),var(--spice-card));margin-bottom:10px}
 .main-card-card b{display:block}.main-card-card small{color:var(--text-subdued)}
-.playbig{width:48px;height:48px;border-radius:50%;background:var(--essential-bright-accent);display:inline-block;margin:16px 0 8px}
+.playbig{width:48px;height:48px;border-radius:50%;background-color:var(--background-base);display:inline-block;margin:16px 0 8px}
 footer{height:100%;display:flex;align-items:center;gap:16px;padding:0 8px}
 .cover{width:56px;height:56px;border-radius:4px;background-size:cover}
 footer .ctl{flex:1;display:flex;justify-content:center;gap:16px;align-items:center;color:var(--text-subdued)}
@@ -110,8 +111,8 @@ footer .ctl{flex:1;display:flex;justify-content:center;gap:16px;align-items:cent
       <div class="main-card-card"><i></i><b>Gym Mode</b><small>Playlist</small></div>
       <div class="main-card-card"><i></i><b>Release Radar</b><small>Playlist</small></div>
     </div>
-    <span class="playbig"></span>
-    <div class="main-trackList-trackListRow playing"><span>1</span><b>Midnight Drive</b><span>The Moggers</span></div>
+    <span class="playbig encore-bright-accent-set"></span>
+    <div class="main-trackList-trackListRow playing"><span>1</span><b class="encore-internal-color-text-bright-accent">Midnight Drive</b><span>The Moggers</span></div>
     <div class="main-trackList-trackListRow hover"><span>2</span><b>Neon Rain</b><span>The Moggers</span></div>
     <div class="main-trackList-trackListRow"><span>3</span><b>After Hours</b><span>The Moggers</span></div>
   </div>

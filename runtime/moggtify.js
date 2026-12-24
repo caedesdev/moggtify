@@ -541,12 +541,15 @@
     "@keyframes mogg-au3{to{transform:translate(-10vw,-16vh) scale(1.2)}}" +
     "@media (prefers-reduced-motion:reduce){.mogg-backdrop>i,.mogg-backdrop>b{transition:none;animation:none}}";
 
-  // Registered so Vibe Glow can glide between accents instead of snapping.
+  // The accent is registered so it is Spotify's green wherever nothing sets it.
+  // Vibe Glow glides from one accent to the next, but only on the parts that
+  // are painted in it. A transition on the variables themselves restyles the
+  // whole page for every frame, and each song change stutters.
   const ACCENT_ANIM_CSS =
     '@property --spice-button-active{syntax:"<color>";inherits:true;initial-value:#1ed760}' +
     '@property --spice-button{syntax:"<color>";inherits:true;initial-value:#1db954}' +
-    ":root[data-mogg-anim]{transition:--spice-button-active .9s ease,--spice-button .9s ease}" +
-    "@media (prefers-reduced-motion:reduce){:root[data-mogg-anim]{transition:none}}";
+    ":root[data-mogg-anim] :is(.encore-bright-accent-set,.encore-positive-set){transition:background-color .6s ease}" +
+    ":root[data-mogg-anim] :is(.encore-internal-color-text-bright-accent,.encore-internal-color-text-positive){transition:color .6s ease}";
 
   const backdrop = {
     node: null, url: "", front: 0,
@@ -699,7 +702,7 @@
       if (booted && !reducedMotion()) {
         root.setAttribute("data-mogg-anim", "");
         clearTimeout(design._animT);
-        design._animT = setTimeout(() => root.removeAttribute("data-mogg-anim"), 1100);
+        design._animT = setTimeout(() => root.removeAttribute("data-mogg-anim"), 700);
       }
       renderDesign();
       bus.emit("accentchange", v);

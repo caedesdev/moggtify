@@ -33,7 +33,7 @@
         .mogg-stage h2{margin:0;font-size:clamp(16px,1.8vw,26px);font-weight:600;opacity:.75}
         .mogg-stage .prog{display:flex;align-items:center;gap:14px;margin-top:36px;font-size:12px;font-variant-numeric:tabular-nums;opacity:.85}
         .mogg-stage .track{flex:1;height:5px;border-radius:5px;background:rgba(255,255,255,.18);overflow:hidden}
-        .mogg-stage .track i{display:block;width:0;height:100%;border-radius:5px;background:var(--spice-button-active,#1ed760);transition:width .7s linear}
+        .mogg-stage .track i{display:block;width:0;height:100%;border-radius:5px;background:var(--spice-button-active,#1ed760);transition:width .7s linear,background-color .6s ease}
         .mogg-stage .ctl{display:flex;align-items:center;gap:14px;margin-top:28px}
         .mogg-stage button{all:unset;box-sizing:border-box;cursor:pointer;display:grid;place-items:center;border-radius:50%;transition:transform .15s ease,background-color .15s ease}
         .mogg-stage button:focus-visible{outline:2px solid var(--spice-button-active,#1ed760);outline-offset:3px}
