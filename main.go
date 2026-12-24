@@ -21,6 +21,18 @@ func hasFlag(name string) bool {
 	return false
 }
 
+// dump writes a generated file to the path after the flag, or to dist/.
+func dump(flag, name string, content []byte) {
+	out := flagValue(flag)
+	if out == "" {
+		out = filepath.Join("dist", name)
+	}
+	_ = os.MkdirAll(filepath.Dir(out), 0o755)
+	if err := os.WriteFile(out, content, 0o644); err != nil {
+		os.Exit(1)
+	}
+}
+
 func main() {
 	runtime.LockOSThread()
 
@@ -30,30 +42,12 @@ func main() {
 	}
 
 	switch {
-	case hasFlag("--dump-extension"):
-		// Dev helper: write the in-Spotify bundle (moggtify.js) for previews.
-		out := "dist/moggtify.js"
-		for i, a := range os.Args {
-			if strings.EqualFold(a, "--dump-extension") && i+1 < len(os.Args) {
-				out = os.Args[i+1]
-			}
-		}
-		_ = os.MkdirAll(filepath.Dir(out), 0o755)
-		if err := os.WriteFile(out, buildExtras(defaultConfig()), 0o644); err != nil {
-			os.Exit(1)
-		}
-	case hasFlag("--dump-userscript"):
-		// Moggtify Web: write the userscript (a release file, like the exe).
-		out := "dist/" + userscriptAsset
-		for i, a := range os.Args {
-			if strings.EqualFold(a, "--dump-userscript") && i+1 < len(os.Args) {
-				out = os.Args[i+1]
-			}
-		}
-		_ = os.MkdirAll(filepath.Dir(out), 0o755)
-		if err := os.WriteFile(out, buildUserscript(), 0o644); err != nil {
-			os.Exit(1)
-		}
+	case hasFlag("--dump-extension"): // the in-Spotify bundle, for previews
+		dump("--dump-extension", "moggtify.js", buildExtras(defaultConfig()))
+	case hasFlag("--dump-userscript"): // Moggtify Web (a release file, like the exe)
+		dump("--dump-userscript", userscriptAsset, buildUserscript())
+	case hasFlag("--dump-update"): // updates from inside Spotify (a release file)
+		dump("--dump-update", runtimeAsset, buildPageUpdate())
 	case hasFlag("--background"):
 		runBackgroundWatcher()
 	case hasFlag("--apply-update"):

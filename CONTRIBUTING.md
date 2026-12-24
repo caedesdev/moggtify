@@ -89,6 +89,7 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 - `app/`: the custom app that gives Moggtify its own page and top-bar icon (moggtify.js hides the Marketplace's own icon there, since the Hub has it)
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
+- `boot.js`: starts an update that was loaded inside Spotify, instead of the copy on disk
 - `web/shim.js`: Moggtify Web's stand-in for Spicetify on open.spotify.com; it finds Spotify's player and services in the web player
 
 To see the exact file Install writes into Spicetify:
@@ -102,6 +103,7 @@ go run . --dump-extension dist/moggtify.js
 - `node tools/check-designs.mjs` validates `runtime/themes.json`: schema and WCAG contrast for every design. CI runs it; add `--strict` to fail on advisory warnings too.
 - The bundler wraps each extra in `try/catch`, so one broken extra can't take down the others. Keep extras self-contained anyway.
 - The same runtime ships as Moggtify Web: `go run . --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.
+- Without the helper, Moggtify updates itself from inside Spotify: `go run . --dump-update dist/moggtify-runtime.js` writes the file for it, `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it, and `tools/preview/spotify.html?upd=gh-available` plays it through. Only the runtime is new then, so it has to get along with an older `runtime/app` and an older helper.
 
 ## Tests
 

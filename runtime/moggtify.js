@@ -1593,9 +1593,13 @@
   /* ------------------------------------------------------------------ */
   // The background helper (Moggtify.exe --background) checks GitHub, installs
   // updates and can restart Spotify; we talk to it over the local bridge.
-  // Without the helper we ask GitHub ourselves and offer the download.
+  // Without the helper we ask GitHub ourselves, and an update is loaded right
+  // into this page: checked, kept in localStorage and started by boot.js.
 
   const UPD_KEY = "moggtify:update";
+  const RUNTIME_KEY = "moggtify:runtime"; // boot.js knows it, and its "-tries" and "-bad"
+  const RUNTIME_FILE = "moggtify-runtime.js";
+  const RUNTIME_URL = typeof CFG.update === "string" && /^https:\/\//.test(CFG.update) ? CFG.update : "";
   const BRIDGE = CFG.bridge && typeof CFG.bridge.token === "string" && CFG.bridge.token ? CFG.bridge : null;
   const RELEASES = typeof CFG.releases === "string" && /^https:\/\//.test(CFG.releases) ? CFG.releases : "";
   const DOWNLOAD = typeof CFG.download === "string" && /^https:\/\//.test(CFG.download) ? CFG.download : "";
@@ -1636,6 +1640,8 @@
     via: "",        // "bridge" | "github" | ""
     st: null,       // status from the helper
     gh: null,       // newest release straight from GitHub (fallback)
+    here: null,     // an update this page loads itself: { state, version, progress }
+    asked: 0,       // when we last asked GitHub
     port: 0,
     misses: 0,
     action: "",     // what the user started here: update | restart | check
@@ -1679,37 +1685,89 @@
     async github(force) {
       if (!RELEASES) return null;
       const cache = readJSON(UPD_KEY) || {};
-      if (!force && cache.gh && Date.now() - (cache.at || 0) < 6 * 3600e3) { this.gh = cache.gh; return this.gh; }
+      if (!force) {
+        if (cache.gh && "page" in cache.gh && Date.now() - (cache.at || 0) < 6 * 3600e3) { this.gh = cache.gh; return this.gh; }
+        if (Date.now() - this.asked < 15 * 60e3) { if (this.gh) return this.gh; throw new Error("asked GitHub a moment ago"); }
+      }
+      this.asked = Date.now();
       const res = await fetch(RELEASES, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" });
       if (!res.ok) throw new Error("GitHub answered " + res.status);
       const j = await res.json();
       const v = semver(j && j.tag_name);
       if (!v || j.draft || j.prerelease) { this.gh = null; return null; }
-      this.gh = { version: v.join("."), notes: String(j.body || "").slice(0, 4000), url: String(j.html_url || "") };
+      const file = (Array.isArray(j.assets) ? j.assets : []).find((a) => a && a.name === RUNTIME_FILE);
+      const sha = file && /^sha256:([0-9a-f]{64})$/.exec(file.digest || "");
+      this.gh = {
+        version: v.join("."), notes: String(j.body || "").slice(0, 4000), url: String(j.html_url || ""),
+        page: sha && file.size > 0 ? { sha: sha[1], size: file.size } : null, // the file a page can load itself
+      };
       writeJSON(UPD_KEY, Object.assign(cache, { gh: this.gh, at: Date.now() }));
       return this.gh;
+    },
+
+    // Can this page load the newest release itself? Not when the release has
+    // no file for it, and not when that version already failed to start here.
+    canLoad() {
+      const g = this.gh;
+      try { return !!(RUNTIME_URL && g && g.page && newer(g.version, VERSION) && localStorage.getItem(RUNTIME_KEY + "-bad") !== g.version); } catch (_) { return false; }
+    },
+    async load() {
+      const g = await this.github(true).catch(() => this.gh);
+      if (!this.canLoad()) {
+        this.here = null;
+        openExternal(DOWNLOAD || (g && g.url));
+        toast("Downloading the new Moggtify – run it and click Install.");
+        return;
+      }
+      const here = this.here = { state: "downloading", version: g.version, progress: 0 };
+      this.changed();
+      const res = await fetch(RUNTIME_URL.replace("{tag}", "v" + g.version), { cache: "no-store", signal: AbortSignal.timeout(60e3) });
+      if (!res.ok) throw new Error("GitHub answered " + res.status);
+      const parts = [], reader = res.body.getReader();
+      for (let got = 0; ;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        got += value.length;
+        here.progress = Math.min(1, got / g.page.size);
+        this.changed();
+      }
+      here.state = "installing";
+      this.changed();
+      const bytes = await new Blob(parts).arrayBuffer();
+      const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+      if (sum !== g.page.sha) throw new Error("the download doesn't match the release's checksum");
+      localStorage.removeItem(RUNTIME_KEY + "-tries");
+      localStorage.setItem(RUNTIME_KEY, g.version + "\n" + new TextDecoder().decode(bytes));
+      here.state = "ready";
     },
 
     // One snapshot for the UI.
     info() {
       const st = this.via === "bridge" ? this.st : null;
+      const here = this.here;
       const rel = (st && st.latest) || this.gh || null;
       const helperVersion = st && st.current;
       // The helper already runs a newer Moggtify than this page: installed,
       // waiting for a reload (or a restart, when Spotify needs a full apply).
-      const installed = !!helperVersion && newer(helperVersion, VERSION);
+      const installed = !!helperVersion && newer(helperVersion, VERSION) ? helperVersion : here && here.state === "ready" ? here.version : "";
       const available = !installed && !!rel && newer(rel.version, VERSION);
-      let state = st ? st.state : (available ? "available" : "idle");
+      let state = here ? here.state : st ? st.state : (available ? "available" : "idle");
+      // This page runs an update it loaded itself. The helper still catches up,
+      // and how that goes is nothing to bother anyone with.
+      if (!here && !available && helperVersion && newer(VERSION, helperVersion) && state !== "checking") state = "uptodate";
       if (installed) state = "ready";
-      if (this.action === "update" && state !== "ready" && !this.actionError && !st) state = "installing";
+      if (this.action === "update" && state !== "ready" && !this.actionError && !st && !here) state = "installing";
       if (this.actionError) state = "error";
       const lu = st && st.lastUpdate;
       return {
-        via: this.via, state, installed, available,
-        version: installed ? helperVersion : rel ? rel.version : "",
-        notes: rel && (!installed || rel.version === helperVersion) ? rel.notes || "" : "",
+        via: this.via, state, installed: !!installed, available,
+        oneClick: !!st || WEB || this.canLoad(), // "Update now" does everything
+        waiting: !st && this.misses > 0 && this.misses < 4 && !this.action, // the helper may still be starting
+        version: installed || (rel ? rel.version : ""),
+        notes: rel && (!installed || rel.version === installed) ? rel.notes || "" : "",
         url: (rel && rel.url) || (REPO ? REPO + "/releases/latest" : ""),
-        progress: st ? Math.max(0, Math.min(1, +st.progress || 0)) : 0,
+        progress: Math.max(0, Math.min(1, +(here || st || {}).progress || 0)),
         error: this.actionError || (st && st.state === "error" ? st.error || "" : "") || (lu && lu.error && lu.to === (rel && rel.version) ? lu.error : ""),
         mode: st ? st.mode || "auto" : "",
         pendingApply: !!(st && st.pendingApply),
@@ -1719,7 +1777,7 @@
 
     changed() {
       const i = this.info();
-      const sig = JSON.stringify([i.via, i.state, i.version, Math.round(i.progress * 50), i.error, i.mode, i.pendingApply, i.checked]);
+      const sig = JSON.stringify([i.via, i.state, i.version, Math.round(i.progress * 50), i.error, i.mode, i.pendingApply, i.checked, i.oneClick, i.waiting]);
       if (sig === this.sig) return;
       this.sig = sig;
       bus.emit("updatechange", i);
@@ -1746,10 +1804,11 @@
       if (this.via !== "bridge") {
         try { await this.github(false); this.via = "github"; } catch (_) { /* offline – try later */ }
       }
-      if (this.action === "update" && this.info().state === "ready") this.action = "";
+      if (this.action === "update" && !this.here && ["ready", "error"].includes(this.info().state)) this.action = "";
       this.changed();
       const hidden = document.hidden;
-      this.schedule(busy || this.action ? 1500 : this.via === "bridge" ? (hidden ? 300e3 : 60e3) : 15 * 60e3);
+      // At login Spotify is often faster than the helper, so look for it again soon.
+      this.schedule(busy || this.action ? 1500 : !BRIDGE ? 15 * 60e3 : this.via !== "bridge" && this.misses < 4 ? 10e3 : hidden ? 300e3 : 60e3);
     },
 
     async check() {
@@ -1767,12 +1826,24 @@
       const i = this.info();
       this.actionError = "";
       if (WEB) { openExternal(DOWNLOAD || i.url); toast("Your userscript manager opens – click Update, then reload this page.", 6000); return; }
-      if (i.via !== "bridge") { openExternal(DOWNLOAD || i.url); toast("Downloading the new Moggtify – run it and click Install."); return; }
-      this.action = "update"; this.changed();
-      try { await this.bridge("/v1/update", true); }
-      catch (e) { this.action = ""; this.actionError = "The Moggtify helper didn't answer. Download the update instead, or open the Moggtify app."; }
+      this.action = "update";
+      this.here = { state: "downloading", version: i.version, progress: 0 };
       this.changed();
-      this.schedule(800);
+      // The helper does it. It may have started late, so ask it in any case.
+      // When it isn't there, or has tried and couldn't, this page does it.
+      let helper = i.via !== "bridge" || i.state !== "error";
+      if (helper) { try { await this.bridge("/v1/update", true); } catch (_) { helper = false; } }
+      if (helper) { this.here = null; this.changed(); this.schedule(800); return; }
+      try { await this.load(); }
+      catch (e) {
+        warn("update", e);
+        this.here = null;
+        this.actionError = /checksum/.test(e.message) ? "The download was damaged, so it was thrown away. Try again."
+          : e.name === "QuotaExceededError" ? "Spotify has no room left to keep the update. Download it and run it once."
+          : "Couldn't load the update. Check your connection and try again.";
+      }
+      this.action = "";
+      this.changed();
     },
 
     async setMode(mode) {
@@ -1801,9 +1872,9 @@
 
   const SNOOZE_KEY = "moggtify:update-snooze";
   const Notifier = {
-    node: null, shown: "", wn: null, hideT: 0,
-    snoozed(v) { const s = readJSON(SNOOZE_KEY); return !!(s && s.v === v && Date.now() < s.until); },
-    snooze(v) { writeJSON(SNOOZE_KEY, { v, until: Date.now() + 24 * 3600e3 }); this.hide(); },
+    node: null, shown: "", key: "", wn: null, hideT: 0,
+    snoozed(v) { const s = readJSON(SNOOZE_KEY); return !!(s && [].concat(s.v).includes(v) && Date.now() < s.until); },
+    snooze(...v) { writeJSON(SNOOZE_KEY, { v, until: Date.now() + 24 * 3600e3 }); this.hide(); },
 
     mount() {
       if (this.node && this.node.isConnected) return this.node;
@@ -1829,6 +1900,13 @@
       const key = c.key;
       const fresh = this.shown !== key.split(":")[0];
       this.shown = key.split(":")[0];
+      const run = n.querySelector(".mogg-upd-bar:not(.busy)>i");
+      if (!fresh && run && key === this.key && c.progress >= 0) { // the bar moves on, the card stays
+        run.style.width = Math.round(c.progress * 100) + "%";
+        n.querySelector(".mogg-upd-text").textContent = c.text;
+        return;
+      }
+      this.key = key;
       n.textContent = "";
       n.dataset.tone = c.tone || "";
       const bar = c.progress == null ? null
@@ -1861,13 +1939,13 @@
       switch (i.state) {
         case "available": {
           if (this.snoozed(i.version) && this.shown !== "available") return;
-          if (i.mode === "auto" && i.via === "bridge") return; // it installs on its own; we show "ready"
+          if (i.waiting || (i.mode === "auto" && i.via === "bridge")) return; // it installs on its own; we show "ready"
           this.show({
             key: "available", eyebrow: "Update available", title: "Moggtify " + v + " is here",
-            text: i.via === "bridge" || WEB ? "Install it now – your designs and extras stay as they are." : "Download it and run it once – your designs and extras stay as they are.",
+            text: i.oneClick ? "Install it now – your designs and extras stay as they are." : "Download it and run it once – your designs and extras stay as they are.",
             bullets: noteLines(i.notes, 3),
             actions: [
-              { label: i.via === "bridge" || WEB ? "Update now" : "Download", primary: true, run: () => Updates.update() },
+              { label: i.oneClick ? "Update now" : "Download", primary: true, run: () => Updates.update() },
               { label: "Later", run: () => this.snooze(i.version) },
               notesBtn,
             ].filter(Boolean),
@@ -1900,20 +1978,22 @@
           });
           return;
         }
-        case "error":
+        case "error": {
           // After a click here, or when an automatic attempt failed (once per version).
           if (!Updates.actionError && (!i.error || this.snoozed("error:" + i.version))) return;
+          const close = () => { Updates.actionError = ""; this.snooze(i.version, "error:" + i.version); };
           this.show({
             key: "error", tone: "bad", icon: ICONS.info, eyebrow: "Update failed", title: "That didn't work",
             text: i.error ? i.error.charAt(0).toUpperCase() + i.error.slice(1) : "Something went wrong while updating.",
             actions: [
-              i.via === "bridge" ? { label: "Try again", primary: true, run: () => Updates.update() } : null,
-              { label: "Download", primary: i.via !== "bridge", run: () => openExternal(DOWNLOAD || i.url) },
-              { label: "Close", run: () => { Updates.actionError = ""; this.snooze("error:" + i.version); } },
+              i.oneClick ? { label: "Try again", primary: true, run: () => Updates.update() } : null,
+              { label: "Download", primary: !i.oneClick, run: () => openExternal(DOWNLOAD || i.url) },
+              { label: "Close", run: close },
             ].filter(Boolean),
-            onClose: () => { Updates.actionError = ""; this.snooze("error:" + i.version); },
+            onClose: close,
           });
           return;
+        }
         default:
           if (["progress", "checking", "ready", "error"].includes(this.shown)) {
             if (this.shown === "checking" && i.state === "uptodate") {
@@ -1963,7 +2043,7 @@
       let title = "You're up to date", text = "Moggtify " + VERSION + " is the newest version.", tone = "ok", act = null;
       if (i.state === "ready") { title = "Moggtify " + i.version + " is installed"; text = i.pendingApply ? "Restart Spotify once to switch it on." : "Reload Spotify to switch to it."; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => (i.pendingApply ? Updates.restart() : location.reload()) }, i.pendingApply ? "Restart Spotify" : "Reload now"); }
       else if (i.state === "downloading" || i.state === "installing") { title = (i.state === "downloading" ? "Downloading " : "Installing ") + "Moggtify " + i.version; text = i.state === "downloading" ? Math.round(i.progress * 100) + "%" : "Almost done …"; tone = "busy"; }
-      else if (i.available) { title = "Moggtify " + i.version + " is available"; text = helper || WEB ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, helper || WEB ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
+      else if (i.available) { title = "Moggtify " + i.version + " is available"; text = i.oneClick ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, i.oneClick ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
       else if (i.state === "error" && i.error) { title = "The last update didn't work"; text = i.error; tone = "bad"; }
       else if (i.state === "checking" || Updates.action === "check") { title = "Looking for updates …"; text = "Asking GitHub."; tone = "busy"; }
       else if (!i.via) { title = "Can't check right now"; text = "GitHub isn't reachable. Moggtify tries again later."; tone = "dim"; }
@@ -1991,8 +2071,8 @@
       else box.append(el("section", { class: "mogg-sec" },
         el("div", { class: "mogg-sec-head" }, el("div", null, el("h3", null, "How Moggtify updates"), el("p", null, "Updates come straight from the official GitHub releases and are checked against their SHA-256 checksum."))),
         seg,
-        helper ? null : el("div", { class: "mogg-note", style: "margin-top:14px" }, el("span", { html: ICONS.info }),
-          el("p", null, el("b", null, "The Moggtify helper isn't running. "), "It installs updates for you. Open the Moggtify app from " + (CFG.platform === "linux" ? "your app menu" : "the Start menu") + " and click ", el("b", null, "Repair"), " to start it again."))));
+        helper || i.waiting ? null : el("div", { class: "mogg-note", style: "margin-top:14px" }, el("span", { html: ICONS.info }),
+          el("p", null, el("b", null, "The Moggtify helper isn't running. "), "Without it, updates need a click here. To get them on their own again, open the Moggtify app from " + (CFG.platform === "linux" ? "your app menu" : "the Start menu") + " and click ", el("b", null, "Repair"), "."))));
 
       // About
       box.append(el("section", { class: "mogg-sec" },
@@ -2562,6 +2642,14 @@
   /* UI styles                                                           */
   /* ------------------------------------------------------------------ */
 
+  // The progress bar of the Updates tab and of the update card.
+  const BAR_CSS = `
+.mogg-upd-bar{position:relative;height:5px;border-radius:99px;background:rgba(var(--mh-rgb,255,255,255),.14);overflow:hidden}
+.mogg-upd-bar>i{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:linear-gradient(90deg,var(--mh-accent,#1ed760),rgba(255,255,255,.85),var(--mh-accent,#1ed760));background-size:200% 100%;animation:mogg-shine 1.4s linear infinite;transition:width .4s ease}
+.mogg-upd-bar.busy>i{width:38%;animation:mogg-indet 1.3s cubic-bezier(.4,0,.2,1) infinite}
+@keyframes mogg-shine{to{background-position:-200% 0}}
+@keyframes mogg-indet{from{transform:translateX(-110%)}to{transform:translateX(280%)}}`;
+
   const UI_CSS = `
 html[data-mogg-vt]::view-transition-old(root){animation:mogg-vt-out .3s cubic-bezier(.4,0,.2,1) both!important}
 html[data-mogg-vt]::view-transition-new(root){animation:mogg-vt-in .3s cubic-bezier(.4,0,.2,1) both!important}
@@ -2704,12 +2792,7 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 .mogg-seg-btn b{font-size:14.5px;font-weight:700;color:var(--mh-text)}
 .mogg-seg-btn small{font-size:12.5px;line-height:1.4;color:var(--mh-sub)}
 .mogg-seg-btn[aria-checked="true"]{background:rgba(var(--mh-accent-rgb),.12);box-shadow:inset 0 0 0 2px var(--mh-accent)}
-.mogg-seg-btn[disabled]{opacity:.45;cursor:default}
-.mogg-upd-bar{position:relative;height:5px;border-radius:99px;background:rgba(var(--mh-rgb,255,255,255),.14);overflow:hidden}
-.mogg-upd-bar>i{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:linear-gradient(90deg,var(--mh-accent,#1ed760),rgba(255,255,255,.85),var(--mh-accent,#1ed760));background-size:200% 100%;animation:mogg-shine 1.4s linear infinite;transition:width .4s ease}
-.mogg-upd-bar.busy>i{width:38%;animation:mogg-indet 1.3s cubic-bezier(.4,0,.2,1) infinite}
-@keyframes mogg-shine{to{background-position:-200% 0}}
-@keyframes mogg-indet{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
+.mogg-seg-btn[disabled]{opacity:.45;cursor:default}${BAR_CSS}
 
 .mogg-pane{animation:mogg-pane .28s var(--mh-ease) both}
 @keyframes mogg-pane{from{opacity:0;transform:translateY(6px)}}
@@ -2936,8 +3019,7 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
 .mogg-upd-btn:focus-visible,.mogg-upd-x:focus-visible{outline:2px solid var(--u-accent);outline-offset:2px}
 .mogg-upd-x{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;top:10px;right:10px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--u-sub);transition:color .15s ease,background-color .15s ease}
 .mogg-upd-x:hover{color:var(--u-text);background:rgba(var(--u-rgbt),.1)}
-.mogg-upd-x svg{width:14px;height:14px}
-@keyframes mogg-shine{to{background-position:-200% 0}}
+.mogg-upd-x svg{width:14px;height:14px}${BAR_CSS}
 @media (prefers-reduced-motion:reduce){
 .mogg-upd,.mogg-upd[data-state="shown"]{animation:none!important;transition:opacity .2s ease!important}
 .mogg-upd-glow,.mogg-upd::before,.mogg-upd-ico i,.mogg-upd-bar>i{animation:none!important}
@@ -3056,6 +3138,7 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
     if (glassOwners.size && !backdrop.node) backdrop.mount();
     hub.refresh();
     log("v" + VERSION + " ready");
+    try { localStorage.removeItem(RUNTIME_KEY + "-tries"); } catch (_) {} // see boot.js
 
     // Low priority: the menu fallback and the first update check.
     for (let i = 0; i < 40 && !menuDone; i++) { ensureMenuEntry(); if (!menuDone) await sleep(500); }

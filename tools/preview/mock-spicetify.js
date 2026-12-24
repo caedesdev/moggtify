@@ -125,41 +125,59 @@
 
   // ?upd=<scenario> fakes the background helper (bridge) or, with a "gh-"
   // prefix, GitHub only: available | downloading | ready | restart | error |
-  // whatsnew | uptodate
+  // whatsnew | uptodate. With gh-available the update really loads into the
+  // page: dist/moggtify-runtime.js (go run . --dump-update) as the next version,
+  // which runs after a reload. gh-error damages it on the way. &helper=20 lets
+  // the helper start 20 seconds late, &helper=off never. Opening the preview
+  // without ?upd throws a loaded update away again.
   const q = new URLSearchParams(location.search);
   const upd = q.get("upd");
+  if (!upd) for (const k of ["", "-tries", "-bad"]) localStorage.removeItem("moggtify:runtime" + k);
   if (upd) {
     const viaBridge = !upd.startsWith("gh-");
     const scenario = upd.replace(/^gh-/, "");
-    if (viaBridge) {
-      let cfg;
-      Object.defineProperty(window, "__MOGG_CONFIG", { configurable: true, get: () => cfg, set: (v) => { cfg = Object.assign(v || {}, { bridge: { token: "preview", ports: [47861] } }); } });
-    }
-    if (scenario === "whatsnew") localStorage.setItem("moggtify:seen", JSON.stringify("1.2.0"));
-    else localStorage.setItem("moggtify:seen", JSON.stringify("1.3.0"));
+    let cfg, now = ""; // the version of dist/moggtify.js
+    Object.defineProperty(window, "__MOGG_CONFIG", { configurable: true, get: () => cfg, set: (v) => {
+      if (!now) {
+        now = v.version;
+        if (scenario === "whatsnew") localStorage.setItem("moggtify:seen", JSON.stringify("1.2.0"));
+        else if (!localStorage.getItem("moggtify:runtime")) localStorage.setItem("moggtify:seen", JSON.stringify(now));
+      }
+      cfg = viaBridge ? Object.assign(v, { bridge: { token: "preview", ports: [47861] } }) : v;
+    } });
     localStorage.removeItem("moggtify:update-snooze");
     localStorage.removeItem("moggtify:update");
-    const ver = scenario === "whatsnew" || scenario === "uptodate" ? "1.3.0" : "1.4.0";
+    const ver = () => (scenario === "whatsnew" || scenario === "uptodate" ? now : now.replace(/\d+$/, (n) => +n + 1));
     const notes = "## What's new\n- Moggtify updates itself straight from GitHub releases\n- Its own page, right next to the Marketplace\n- Starts faster and does less in the background\n* Cleaner hub by @caedesdev in https://github.com/caedesdev/moggtify/pull/2\n";
-    const rel = { version: ver, tag: "v" + ver, notes, url: "https://github.com/caedesdev/moggtify/releases/tag/v" + ver };
-    const st = { state: "available", current: "1.3.0", latest: rel, progress: 0, mode: q.get("mode") || "notify", pendingApply: false, checked: Date.now() - 12 * 60000 };
-    if (scenario === "ready" || scenario === "restart") { st.current = "1.4.0"; st.state = "uptodate"; st.pendingApply = scenario === "restart"; }
+    const rel = { get version() { return ver(); }, get tag() { return "v" + ver(); }, notes, get url() { return "https://github.com/caedesdev/moggtify/releases/tag/v" + ver(); } };
+    let installed = false;
+    const st = { state: "available", get current() { return installed ? ver() : now; }, latest: rel, progress: 0, mode: q.get("mode") || "notify", pendingApply: false, checked: Date.now() - 12 * 60000 };
+    if (scenario === "ready" || scenario === "restart") { installed = true; st.state = "uptodate"; st.pendingApply = scenario === "restart"; }
     if (scenario === "downloading") { st.state = "downloading"; st.progress = 0.42; }
     if (scenario === "uptodate" || scenario === "whatsnew") st.state = "uptodate";
     if (scenario === "error") { st.state = "error"; st.error = "the download doesn't match the release's checksum, so it was thrown away – try again"; }
     const json = (o) => new Response(JSON.stringify(o), { headers: { "Content-Type": "application/json" } });
     const realFetch = window.fetch.bind(window);
     window.__mockUpdate = st;
+    // The file a release has for updates without the helper, as { bytes, asset }.
+    let file = null;
+    const updateFile = () => file = file || (async () => {
+      const res = await realFetch("../../dist/moggtify-runtime.js", { cache: "no-store" });
+      if (!res.ok) return null;
+      const bytes = new TextEncoder().encode((await res.text()).replaceAll('"' + now + '"', '"' + ver() + '"'));
+      const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+      return { bytes, asset: { name: "moggtify-runtime.js", size: bytes.length, digest: "sha256:" + sum } };
+    })();
     window.fetch = async (url, opts = {}) => {
       url = String(url);
       if (url.startsWith("http://127.0.0.1")) {
-        if (!viaBridge) throw new TypeError("Failed to fetch");
+        if (!viaBridge || q.get("helper") === "off" || performance.now() < q.get("helper") * 1000) throw new TypeError("Failed to fetch");
         const path = new URL(url).pathname;
         if (path === "/v1/update") {
           st.state = "downloading"; st.progress = 0;
           const t = setInterval(() => {
             st.progress = Math.min(1, st.progress + 0.12);
-            if (st.progress >= 1) { clearInterval(t); st.state = "installing"; setTimeout(() => { st.current = "1.4.0"; st.state = "uptodate"; }, 2500); }
+            if (st.progress >= 1) { clearInterval(t); st.state = "installing"; setTimeout(() => { installed = true; st.state = "uptodate"; }, 2500); }
           }, 400);
         }
         if (path === "/v1/mode") st.mode = JSON.parse(opts.body).mode;
@@ -168,7 +186,19 @@
         if (path === "/v1/check") { st.state = "checking"; setTimeout(() => { st.state = st.current === rel.version ? "uptodate" : "available"; st.checked = Date.now(); }, 1200); }
         return json({ ok: true, status: st });
       }
-      if (url.includes("api.github.com")) return json({ tag_name: rel.tag, body: notes, html_url: rel.url });
+      if (url.includes("api.github.com")) {
+        const f = await updateFile();
+        return json({ tag_name: rel.tag, body: notes, html_url: rel.url, assets: f ? [f.asset] : [] });
+      }
+      if (url.startsWith("https://raw.githubusercontent.com/") && url.endsWith("/moggtify-runtime.js")) {
+        const { bytes } = await updateFile();
+        let at = 0;
+        return new Response(new ReadableStream({ async pull(c) { // about two seconds, to see the bar move
+          await new Promise((r) => setTimeout(r, 60));
+          c.enqueue(upd === "gh-error" ? bytes.slice(at, at + 12000).reverse() : bytes.slice(at, at + 12000));
+          if ((at += 12000) >= bytes.length) c.close();
+        } }));
+      }
       return realFetch(url, opts);
     };
   }

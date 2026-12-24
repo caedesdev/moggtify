@@ -53,6 +53,12 @@ jobs:
           go run . --dump-userscript dist/moggtify.user.js
           node tools/check-userscript.mjs dist/moggtify.user.js
 
+      - name: Check updates from inside Spotify
+        run: |
+          go run . --dump-extension dist/moggtify.js
+          go run . --dump-update dist/moggtify-runtime.js
+          node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js
+
       - name: Test the lobby server
         working-directory: together
         run: node --test

@@ -173,6 +173,8 @@ The update helper checks GitHub for a new release shortly after you log in and e
 - **Ask me**: the notification says a new version is out, with **Update now** and **Later**.
 - **Off**: nothing happens on its own. The **Updates** tab still shows the newest version.
 
+If the helper isn't running, for example because its autostart is switched off, the notification has the same **Update now** button. Moggtify then downloads the update right inside Spotify, checks it the same way and switches to it with **Reload now**. On *Automatic*, the helper brings `Moggtify.exe` itself up to date once it runs again.
+
 A download that doesn't match its checksum is thrown away. Versions before 1.2.0 have no updater, so update those once by hand.
 
 </details>
@@ -323,6 +325,7 @@ On Linux the window is a page that the program serves on `127.0.0.1` with a rand
 | `Moggtify.exe --background` | Runs the update helper (started at login). |
 | `Moggtify.exe --apply-update --from <old exe>` | Installs a downloaded update over the running version (started by the updater). |
 | `Moggtify.exe --dump-extension <file>` | Writes the in-Spotify bundle to a file (development). |
+| `Moggtify.exe --dump-update <file>` | Writes the update that Moggtify can load inside Spotify (a release file). |
 
 On Linux the same flags work, plus `moggtify install | repair | uninstall | status | version | help` (`--no-launch` keeps Spotify closed after install or repair).
 
@@ -386,6 +389,7 @@ The first command writes a preview to open in any browser; add a query such as `
 
 - `go run . --dump-extension dist/moggtify.js` writes the in-Spotify bundle exactly as Install would.
 - `go run . --dump-userscript dist/moggtify.user.js` writes Moggtify Web, the file the release ships. `node tools/check-userscript.mjs dist/moggtify.user.js` checks it; `node tools/web-check.mjs dist/moggtify.user.js` tries it on open.spotify.com in a headless Edge or Chrome with a temporary profile and saves screenshots.
+- `go run . --dump-update dist/moggtify-runtime.js` writes the file for updates without the helper. The release workflow attaches it to the release and puts it on the `updates` branch (`tools/publish-update.sh`), because Spotify's page can't load release files. `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it and how it starts; `tools/preview/spotify.html?upd=gh-available` plays the whole update through.
 - Set `MOGG_DEBUG=1` before starting the loader to enable the WebView2 DevTools.
 - Set `MOGG_UI=browser` to get the Linux-style window on Windows: the same page, served on `127.0.0.1` and opened in your browser. `MOGG_NO_BROWSER=1` only prints its address.
 - `tools/linux-e2e.sh` is the Linux end-to-end test CI runs: it installs the real Spotify package, then install, the helper after a Spotify update, repair, the window and uninstall. It changes the system, so run it only in a throwaway VM.
@@ -413,12 +417,14 @@ paths.go            version, folders, config.json, file helpers
 *_linux.go          Linux parts: desktop entries, flock locks, signals, write access (perm_linux.go)
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
-runtime/            runs inside Spotify: moggtify.js (Hub + update notice), together.js (Listen together),
+runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.js (Listen together),
+                    boot.js (starts an update that was loaded inside Spotify),
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check), linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
+                    check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)
 winres/             icon PNGs and winres.json (manifest, version info) for go-winres
 docs/screenshots/   images used in this README

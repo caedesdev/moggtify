@@ -103,6 +103,13 @@ jobs:
           go run . --dump-userscript dist/moggtify.user.js
           node tools/check-userscript.mjs dist/moggtify.user.js
 
+      # The runtime alone, for updates that Moggtify loads from inside Spotify.
+      - name: Build moggtify-runtime.js
+        run: |
+          go run . --dump-extension dist/moggtify.js
+          go run . --dump-update dist/moggtify-runtime.js
+          node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js
+
       - name: Keep the files for publishing
         uses: actions/upload-artifact@v4
         with:
@@ -111,13 +118,14 @@ jobs:
             dist/Moggtify-linux-amd64
             dist/Moggtify-linux-amd64.sha256
             dist/moggtify.user.js
+            dist/moggtify-runtime.js
           if-no-files-found: error
 
   publish:
     name: Publish
     needs: [windows, linux]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         shell: pwsh
@@ -132,13 +140,18 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Spotify's page can't read release files, but it can read a branch.
+      - name: Put the update where Spotify can load it
+        shell: bash
+        run: bash tools/publish-update.sh "$GITHUB_REF_NAME" dist/moggtify-runtime.js
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          $names = 'Moggtify.exe', 'Moggtify.exe.sha256', 'Moggtify-linux-amd64', 'Moggtify-linux-amd64.sha256', 'moggtify.user.js'
+          $names = 'Moggtify.exe', 'Moggtify.exe.sha256', 'Moggtify-linux-amd64', 'Moggtify-linux-amd64.sha256', 'moggtify.user.js', 'moggtify-runtime.js'
           $files = $names | ForEach-Object { Join-Path dist $_ }
           foreach ($f in $files) { if (-not (Test-Path $f)) { Write-Output "::error::$f is missing"; exit 1 } }
           $sum = @{}
