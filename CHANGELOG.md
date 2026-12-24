@@ -2,7 +2,7 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
-## Unreleased
+## 1.9.4
 
 - After a Spotify update, Moggtify no longer restarts Spotify while you're listening. It does that right when Spotify opens, or once nothing has played for a minute. And if setting up fails, Spotify isn't closed again every few minutes.
 - Listen together: when somebody pauses the music for everyone, the others see who it was.
