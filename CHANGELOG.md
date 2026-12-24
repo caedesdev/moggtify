@@ -2,7 +2,7 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
-## Unreleased
+## 1.9.1
 
 - The tabs on the Moggtify page are plain words now, without boxes and icons. All of them stay in sight: in a narrow window they move to a second row, so Config and Updates no longer fall off the edge.
 - Vibe Glow doesn't make Spotify stutter any more when the song changes.
