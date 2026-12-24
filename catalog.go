@@ -263,16 +263,16 @@ func runtimeCode() []byte {
 	var buf bytes.Buffer
 	rt, _ := assets.ReadFile("runtime/moggtify.js")
 	buf.Write(bytes.ReplaceAll(rt, []byte("__MOGG_VERSION__"), []byte(AppVersion)))
-	// Listen together: its own file, but part of the runtime (adds a hub tab).
-	if code, err := assets.ReadFile("runtime/together.js"); err == nil {
-		fmt.Fprintf(&buf, "\n;(function(){try{\n%s\n}catch(e){console.error(\"[moggtify] together failed\",e)}})();\n", code)
-	}
-	for _, x := range extrasCatalog() {
-		code, err := assets.ReadFile("runtime/extensions/" + x.ID + ".js")
-		if err != nil {
-			continue
+	add := func(name, file string) {
+		if code, err := assets.ReadFile(file); err == nil {
+			fmt.Fprintf(&buf, "\n;(function(){try{\n%s\n}catch(e){console.error(\"[moggtify] %s failed\",e)}})();\n", code, name)
 		}
-		fmt.Fprintf(&buf, "\n;(function(){try{\n%s\n}catch(e){console.error(\"[moggtify] %s failed\",e)}})();\n", code, x.ID)
+	}
+	// Listen together: its own files, but part of the runtime (adds a hub tab).
+	add("tags", "runtime/tags.js")
+	add("together", "runtime/together.js")
+	for _, x := range extrasCatalog() {
+		add(x.ID, "runtime/extensions/"+x.ID+".js")
 	}
 	return buf.Bytes()
 }

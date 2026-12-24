@@ -48,6 +48,9 @@ jobs:
       - name: Check designs
         run: node tools/check-designs.mjs
 
+      - name: Check reading audio files
+        run: node tools/check-tags.mjs
+
       - name: Check Moggtify Web
         run: |
           go run . --dump-userscript dist/moggtify.user.js

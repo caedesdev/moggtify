@@ -239,7 +239,7 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 - **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The music goes on.** When the queue is empty, the lobby plays songs like the last ones, from Spotify's song radio. After a file of your own, Moggtify searches Spotify for its title to find something similar. The host can switch this off on the tab.
-- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop audio files on the tab. MP3, M4A, OGG, WAV and FLAC work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify pauses; its play, pause and skip buttons work as usual, and you jump around in the file on the Together tab.
+- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop audio files on the tab. MP3, M4A, OGG, WAV and FLAC work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
 - **The host decides** whether everyone can play, pause and skip, or only the host. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 - **Leaving** stops the lobby's song for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the tab says so and has a button to end that.
@@ -418,11 +418,12 @@ paths.go            version, folders, config.json, file helpers
 *_test.go           unit tests and the opt-in sandbox integration test
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.js (Listen together),
+                    tags.js (title, artist and cover of audio files),
                     boot.js (starts an update that was loaded inside Spotify),
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
-tools/              make-icon.ps1, check-designs.mjs (design + contrast check), linux-e2e.sh,
+tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
                     check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)

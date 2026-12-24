@@ -2,6 +2,14 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## Unreleased
+
+- Listen together: when one of your own files plays, Spotify's player shows it for everyone in the lobby, with cover, title, artist and time. The time bar and the buttons there move the file.
+- Files bring their cover along, on the Together tab too. Title, artist and cover are read from MP3, FLAC, M4A, OGG and WAV files.
+- Fixed: clicking a radio while a file was playing did nothing.
+- Fixed: double-clicking the cover in the player opens Stage again.
+- Fixed: on open.spotify.com, notices could show up as bare text at the bottom and push the page up.
+
 ## 1.9.2
 
 - **Update now** also works when Moggtify's helper isn't running: the update downloads right inside Spotify, then you click **Reload now**. No browser, no installer.

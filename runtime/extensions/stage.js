@@ -115,7 +115,7 @@
       ctx.hotkey("space", () => (root ? (M.Player.toggle(), true) : false));
 
       const onDbl = (e) => {
-        const w = e.target.closest && e.target.closest('[data-testid="now-playing-widget"]');
+        const w = e.target.closest && e.target.closest('[data-testid^="now-playing-widget"]');
         if (w && e.target.tagName === "IMG") { e.preventDefault(); open(); }
       };
       document.addEventListener("dblclick", onDbl, true);

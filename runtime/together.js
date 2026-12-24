@@ -5,7 +5,8 @@
  * on, where it is and what comes next in step: Spotify's music never leaves
  * anyone's PC. Your own audio files, also the ones in Spotify's Local Files,
  * can play for the lobby too: they go to the others through the lobby server,
- * which passes them on and keeps nothing.
+ * which passes them on and keeps nothing. While one is on, Spotify's player
+ * shows it like any other song.
  *
  * While you're in a lobby, Spotify's own buttons steer the lobby: clicking a
  * song plays it for everyone, "Add to queue" adds to the lobby's queue, and
@@ -136,11 +137,12 @@
   }
   // A song in Local Files, or just its link, which says the most important
   // things itself: spotify:local:artist:album:title:seconds.
+  const unlink = (v) => { try { return decodeURIComponent(v.replace(/\+/g, " ")); } catch (_) { return v; } };
   function toLocal(x) {
     if (x && x.track && typeof x.track === "object" && !LOCAL.test(x.uri || "")) x = x.track;
     const uri = typeof x === "string" ? x : String((x && x.uri) || "");
     if (!LOCAL.test(uri)) return null;
-    const [artist, , title, seconds] = uri.split(":").slice(2).map((v) => { try { return decodeURIComponent(v.replace(/\+/g, " ")); } catch (_) { return v; } });
+    const [artist, , title, seconds] = uri.split(":").slice(2).map(unlink);
     const by = names(x.artists).join(", ") || artist || "";
     const named = by ? { artist: by, title: x.name || title } : fromName(x.name || title);
     return { uri, name: named.title || "Audio file", artists: named.artist, image: "", duration: (x.duration && x.duration.milliseconds) || (Number(seconds) || 0) * 1000 };
@@ -615,8 +617,9 @@
     failed.clear(); told.clear();
     resetTransfers();
     dropAudio();
-    for (const url of have.values()) URL.revokeObjectURL(url);
-    have.clear(); mine.clear(); missing.clear();
+    hideFile();
+    for (const fid of Array.from(have.keys())) forget(fid);
+    mine.clear(); missing.clear();
     recent.length = 0; T.files = false; T.autoplay = false; asked = 0; readyFor = null; blocked = false;
     if (reason !== "expired_offline") { writeJSON(LOBBY_KEY, null); writeJSON(FILES_KEY, null); }
     if (wasIn && (reason === "left" || reason === "kicked")) hush(song, starting);
@@ -716,6 +719,7 @@
     const a = api();
     let st = null;
     try { st = a && typeof a.getState === "function" ? a.getState() : null; } catch (_) {}
+    if (made.has(st)) st = real; // it shows a file: what's behind it?
     if (!st) return null;
     const item = st.item || null;
     const paused = !!st.isPaused || !item;
@@ -742,12 +746,13 @@
       orig[n] = a[n].bind(a);
       a[n] = function (...args) { return route(n, args); };
     }
-    patched = { api: a, saved, orig };
+    patched = { api: a, saved, orig, untap: tap(a) };
     return true;
   }
   function disengage() {
     if (!patched) return;
-    const { api: a, saved } = patched;
+    const { api: a, saved, untap } = patched;
+    if (untap) untap();
     for (const n of Object.keys(saved)) {
       try { if (saved[n]) a[n] = saved[n].own; else delete a[n]; } catch (_) {}
     }
@@ -765,7 +770,7 @@
 
   const steering = () => T.status === "live" && !!T.room;
   function route(n, args) {
-    if (!steering()) return call(n, ...args);
+    if (!steering()) return shown && !/queue/i.test(n) ? offline(n, args) : call(n, ...args);
     // Adding goes to the lobby even while an ad plays here.
     if (n === "addToQueue" || n === "insertIntoQueue") { addFromSpotify(args[0]).catch((e) => warn(n, e)); return done(); }
     const L = local();
@@ -778,7 +783,7 @@
         case "skipToNext": return onNext();
         case "skipToPrevious": return onPrev();
         case "skipTo": return onSkipTo(args[0]);
-        case "seekTo": return isFile(T.room.now) ? done() : onSeek(Number(args[0])); // Spotify's bar shows its own song, not the file
+        case "seekTo": return !isFile(T.room.now) ? onSeek(Number(args[0])) : shown ? fileSeek(Number(args[0])) : done();
         case "seekBy": return isFile(T.room.now) ? fileSeek(expected(T.room) + Number(args[0])) : onSeek((L ? L.pos : 0) + Number(args[0]));
       }
     } catch (e) { warn(n, e); }
@@ -787,13 +792,23 @@
   const done = () => Promise.resolve();
   function deny() { toast("Only the host controls playback in this lobby"); return done(); }
 
+  // The line to the lobby is down for a moment, but its file goes on here.
+  function offline(n, args) {
+    if (n === "play" || n === "skipTo") { stopFile(); hideFile(); return call(n, ...args); }
+    if (n === "pause" || n === "resume") {
+      hold = n === "pause";
+      showFile(enforceFile(T.room, local()));
+    } else toast("Not connected to the lobby right now");
+    return done();
+  }
+
   function onPause() {
     if (!T.room.now) return call("pause");
     if (!canControl()) {
       // Guests can still take a break: just for them, the lobby goes on.
       hold = true;
       call("pause");
-      T.sync = "hold";
+      sync();
       emit();
       toast("Paused just for you. Press play to catch up");
       return done();
@@ -813,8 +828,12 @@
     }
     if (isFile(r.now)) {
       if (blocked) { unblock(); return done(); }
-      // Spotify's own button shows play while a file plays: it's play and pause for the file.
-      if (!r.play.paused) return onPause();
+      if (!r.play.paused) { // for everyone it's playing already
+        if (!shown) return onPause(); // Spotify shows its own song, so its button always says play
+        sync(true);
+        if (T.sync === "unavailable") toast(syncTip(T.sync), 5000);
+        return done();
+      }
       if (!canControl()) return deny();
       command({ type: "resume" });
       return done();
@@ -957,8 +976,8 @@
   // and hands over its songs one by one; the right-click menu that was just
   // open says which list they are from.
   async function addFromSpotify(items) {
-    const uris = uriList(items).filter(isSong);
-    if (!uris.length) { toast("That can't be played in a lobby"); return; }
+    const all = uriList(items).filter(isSong), uris = all.filter((u) => !standIn(u));
+    if (!uris.length) { toast(all.length ? "That file is already in the lobby" : "That can't be played in a lobby"); return; }
     const menu = lastMenu && Date.now() - lastMenu.at < 120000 ? lastMenu : null;
     const src = menu && menu.uris.length === 1 && isList(menu.uris[0]) ? menu.uris[0] : "";
     if (src && uris.length > 1) {
@@ -988,7 +1007,7 @@
       new S.ContextMenu.Item("Add to lobby", (uris) => { lastMenu = null; addUris(Array.isArray(uris) ? uris : []); }, (uris) => {
         const list = Array.isArray(uris) ? uris : [];
         lastMenu = { uris: list.slice(0, 5), at: Date.now() };
-        return steering() && list.some((u) => typeOf(u) && (T.files || !/^local/.test(typeOf(u))));
+        return steering() && list.some((u) => typeOf(u) && !standIn(u) && (T.files || !/^local/.test(typeOf(u))));
       }, MENU_ICON).register();
       menuReady = true;
     } catch (e) { warn("menu", e); }
@@ -1008,6 +1027,8 @@
 
   function setSync(s) { if (T.sync !== s) { T.sync = s; emit("sync"); } }
 
+  const nudge = () => { if (T.status === "live") { clearTimeout(kickTimer); kickTimer = setTimeout(() => sync(), 60); } };
+
   function sync(force) {
     clearTimeout(endTimer);
     if (!steering() || !clockReady) return;
@@ -1015,15 +1036,14 @@
     fileSync();
     const L = local();
     const fileOn = isFile(T.room.now);
-    if (!fileOn) stopFile();
-    if (L && L.ad) { stopFile(); setSync("ad"); return; } // ads play out, the file waits
-    if (fileOn) { setSync(enforceFile(T.room, L)); return; }
-    if (!L) return;
-    if (adopt) {
-      if (Date.now() < adopt.until) { follow(L); setSync("loading"); return; }
+    if (!fileOn) { stopFile(); hideFile(true); }
+    if (L && L.ad) { stopFile(); hideFile(); setSync("ad"); return; } // ads play out, the file waits
+    if (L && adopt) {
+      if (Date.now() < adopt.until) { stopFile(); hideFile(); follow(L); setSync("loading"); return; }
       adopt = null;
     }
-    setSync(enforce(T.room, L, force));
+    if (fileOn) { showFile(enforceFile(T.room, L)); return; }
+    if (L) setSync(enforce(T.room, L, force));
   }
 
   // Something we couldn't read started here: once its first song is on, it's
@@ -1134,6 +1154,7 @@
   // { uri, path } instead of the file, which is only read while it's needed.
   const mine = new Map();
   const have = new Map();    // fid -> object URL: ready to play here
+  const covers = new Map();  // fid -> object URL: the cover in the file, if it has one
   const loading = new Map(); // fid -> a download: { by, size, of, type, parts, got, bytes, at, acked, asked, drawn }
   const missing = new Map(); // fid -> { why: "gone" | "away", at }: couldn't be had
   const sends = [];          // { fid, file, of, next, to: Map(member -> { acked, at }) }
@@ -1167,65 +1188,43 @@
     try { return { head: JSON.parse(new TextDecoder().decode(b.subarray(2, 2 + n))), body: b.subarray(2 + n) }; } catch (_) { return null; }
   }
 
-  // Title and artist: from the file's tags (MP3, FLAC), else from its name
-  // ("Artist - Title"). The time stamp some downloads start with isn't one.
+  // Title and artist: from the file's tags, else from its name ("Artist -
+  // Title"). The time stamp some downloads start with isn't one.
   function fromName(name) {
     const base = String(name || "").replace(/_/g, " ").replace(/^\d{10,}[\s-]+(?=\S)/, "").replace(/\s+/g, " ").trim();
     const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(base);
     return m ? { artist: m[1], title: m[2] } : { artist: "", title: base };
   }
-  function tagText(b) {
-    if (!b.length) return "";
-    const enc = b[0], data = b.subarray(1);
-    const label = enc === 0 ? "latin1" : enc === 2 ? "utf-16be" : enc === 1 ? (data[0] === 0xfe && data[1] === 0xff ? "utf-16be" : "utf-16le") : "utf-8";
-    try { return new TextDecoder(label).decode(data).replace(/^\ufeff/, "").split("\0").map((x) => x.trim()).filter(Boolean).join(", "); } catch (_) { return ""; }
+
+  // The file is here: ready to play, and its cover follows. Everyone finds it
+  // in their own copy of the file.
+  function take(fid, blob) {
+    have.set(fid, URL.createObjectURL(blob));
+    M.readTags(blob).then((t) => addCover(fid, t.cover));
   }
-  function vorbisTags(b, out) {
-    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    let i = 4 + dv.getUint32(0, true);
-    const n = dv.getUint32(i, true);
-    i += 4;
-    for (let k = 0; k < n && i + 4 <= b.length; k++) {
-      const len = dv.getUint32(i, true);
-      const line = new TextDecoder().decode(b.subarray(i + 4, i + 4 + len));
-      i += 4 + len;
-      const eq = line.indexOf("=");
-      const key = line.slice(0, eq).toUpperCase(), val = line.slice(eq + 1).trim();
-      if (eq > 0 && key === "TITLE" && !out.title) out.title = val;
-      if (eq > 0 && key === "ARTIST" && !out.artist) out.artist = val;
-    }
-  }
-  async function readTags(file) {
-    const out = { title: "", artist: "" };
+  async function addCover(fid, raw) {
     try {
-      const head = new Uint8Array(await file.slice(0, 10).arrayBuffer());
-      const ascii = (b, a, n) => String.fromCharCode(...b.subarray(a, a + n));
-      const u32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
-      const safe = (b, i) => ((b[i] & 127) << 21) | ((b[i + 1] & 127) << 14) | ((b[i + 2] & 127) << 7) | (b[i + 3] & 127);
-      if (ascii(head, 0, 3) === "ID3" && (head[3] === 3 || head[3] === 4)) {
-        const v4 = head[3] === 4;
-        const tag = new Uint8Array(await file.slice(10, 10 + Math.min(safe(head, 6), 512 * 1024)).arrayBuffer());
-        let i = head[5] & 0x40 ? (v4 ? safe(tag, 0) : u32(tag, 0) + 4) : 0; // skip an extended header
-        while (i + 10 <= tag.length && !(out.title && out.artist)) {
-          const id = ascii(tag, i, 4);
-          if (!/^[A-Z0-9]{4}$/.test(id)) break;
-          const size = v4 ? safe(tag, i + 4) : u32(tag, i + 4);
-          const body = tag.subarray(i + 10, i + 10 + size);
-          if (id === "TIT2" && !out.title) out.title = tagText(body);
-          if (id === "TPE1" && !out.artist) out.artist = tagText(body);
-          i += 10 + size;
-        }
-      } else if (ascii(head, 0, 4) === "fLaC") {
-        const b = new Uint8Array(await file.slice(4, 4 + 512 * 1024).arrayBuffer());
-        for (let i = 0; i + 4 <= b.length;) {
-          const last = b[i] & 128, type = b[i] & 127, size = (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
-          if (type === 4) { vorbisTags(b.subarray(i + 4, i + 4 + size), out); break; }
-          if (last) break;
-          i += 4 + size;
-        }
-      }
-    } catch (_) {} // no tags then: the file name it is
-    return out;
+      const pic = raw && await scaled(raw);
+      if (!pic || !have.has(fid) || covers.has(fid)) return;
+      covers.set(fid, URL.createObjectURL(pic));
+      if (steering() && fidOf(T.room.now) === fid) sync();
+      emit();
+    } catch (_) {} // not a picture then
+  }
+  // 640 pixels are plenty for a cover, on the screen and for the trip.
+  async function scaled(pic) {
+    const img = await createImageBitmap(pic), k = Math.min(1, 640 / Math.max(img.width, img.height));
+    const size = { width: Math.max(1, Math.round(img.width * k)), height: Math.max(1, Math.round(img.height * k)) };
+    img.close();
+    if (k === 1 && pic.size < 200 * 1024) return pic;
+    const small = await createImageBitmap(pic, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: "high" });
+    const c = new OffscreenCanvas(size.width, size.height);
+    c.getContext("2d", { willReadFrequently: true }).drawImage(small, 0, 0);
+    small.close();
+    return c.convertToBlob({ type: "image/webp", quality: 0.86 });
+  }
+  function forget(fid) {
+    for (const m of [have, covers]) { if (m.has(fid)) URL.revokeObjectURL(m.get(fid)); m.delete(fid); }
   }
 
   // Can Spotify play it here, and how long is it (ms, 0 if not)?
@@ -1261,9 +1260,10 @@
       const url = URL.createObjectURL(f);
       const ms = await probe(url);
       if (!(ms >= 1000)) { URL.revokeObjectURL(url); toast("“" + f.name + "” can't be played here", 3500); continue; }
-      const tags = await readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
+      const tags = await M.readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
       const t = own({ name: tags.title || named.title || "Audio file", artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: f.type, file: f });
       have.set(fidOf(t), url);
+      addCover(fidOf(t), tags.cover);
       tracks.push(t);
     }
     if (!tracks.length || !steering()) return;
@@ -1353,7 +1353,7 @@
     m.ahead = true;
     fileOf(fid).then((b) => {
       if (mine.get(fid) !== m || have.has(fid)) return;
-      have.set(fid, URL.createObjectURL(b));
+      take(fid, b);
       sync();
     }).catch((e) => { warn("file", e); dropMine(fid, "couldn't be read. Was it moved?"); }).finally(() => { m.ahead = false; });
   }
@@ -1410,7 +1410,8 @@
     return out;
   }
   async function pack(file) {
-    const rate = OPUS.sampleRate;
+    const rate = OPUS.sampleRate, { cover } = await M.readTags(file);
+    const pic = cover && await scaled(cover).then((b) => b.arrayBuffer()).catch(() => null);
     const pcm = await new OfflineAudioContext(2, 1, rate).decodeAudioData(await file.arrayBuffer());
     const left = pcm.getChannelData(0), right = pcm.getChannelData(pcm.numberOfChannels > 1 ? 1 : 0);
     const packets = [];
@@ -1440,25 +1441,23 @@
     if (!failed) await enc.flush();
     if (enc.state !== "closed") enc.close();
     if (failed || !packets.length) throw failed || new Error("nothing came out");
-    return new Blob(oggOpus(head, packets, left.length), { type: "audio/ogg" });
+    return new Blob(oggOpus(head, packets, left.length, pic && new Uint8Array(pic)), { type: "audio/ogg" });
   }
 
   // An Ogg file around Opus packets (RFC 7845): a page that says what it is,
-  // one for tags, then half a second a page. frames: the song's length in
-  // samples, so the padding at the end isn't played.
+  // the tags with the cover, then half a second a page. frames: the song's
+  // length in samples, so the padding at the end isn't played.
   const CRC = Uint32Array.from({ length: 256 }, (_, i) => { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; return r >>> 0; });
-  function oggOpus(head, packets, frames) {
+  function oggOpus(head, packets, frames, pic) {
     const FRAME = 960, PER_PAGE = 25; // 20 ms a packet
+    const FULL = 255 * 255;           // more doesn't fit on a page
     const text = (v) => new TextEncoder().encode(v);
     if (!head || head.length < 19) { head = new Uint8Array(19); head.set(text("OpusHead")); head.set([1, 2, 56, 1, 128, 187], 8); } // stereo, 312 samples to skip, 48 kHz
     const skip = head[10] | (head[11] << 8);
-    const tags = new Uint8Array(24);
-    tags.set(text("OpusTags"));
-    tags[8] = 8;
-    tags.set(text("Moggtify"), 12);
+    const tags = opusTags(pic);
     const pages = [], serial = Math.floor(Math.random() * 2 ** 32);
     const page = (flags, granule, list) => {
-      const lace = list.flatMap((p) => [...new Array(Math.floor(p.length / 255)).fill(255), p.length % 255]);
+      const lace = list.flatMap((p) => [...new Array(Math.floor(p.length / 255)).fill(255), p.length % 255]).slice(0, 255);
       const b = new Uint8Array(27 + lace.length + list.reduce((n, p) => n + p.length, 0)), v = new DataView(b.buffer);
       b.set(text("OggS"));
       b[5] = flags;
@@ -1476,12 +1475,34 @@
       pages.push(b);
     };
     page(2, 0, [head]);
-    page(0, 0, [tags]);
+    for (let i = 0; i <= tags.length; i += FULL) page(i ? 1 : 0, tags.length - i < FULL ? 0 : -1, [tags.subarray(i, i + FULL)]);
     for (let i = 0; i < packets.length; i += PER_PAGE) {
       const last = i + PER_PAGE >= packets.length;
       page(last ? 4 : 0, Math.min(Math.min(i + PER_PAGE, packets.length) * FRAME, last ? skip + frames : Infinity), packets.slice(i, i + PER_PAGE));
     }
     return pages;
+  }
+
+  // A cover in an Ogg file is a line of text: METADATA_BLOCK_PICTURE= and
+  // FLAC's block for pictures (kind, type, description, four numbers, the
+  // picture) in base64.
+  function opusTags(pic) {
+    const text = (v) => new TextEncoder().encode(v);
+    const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+    const parts = [text("OpusTags"), le(8), text("Moggtify"), le(pic ? 1 : 0)];
+    if (pic) {
+      const front = new Uint8Array(32), v = new DataView(front.buffer);
+      v.setUint32(0, 3); // the front cover
+      v.setUint32(28, pic.length);
+      let s = String.fromCharCode(...front);
+      for (let i = 0; i < pic.length; i += 8192) s += String.fromCharCode(...pic.subarray(i, i + 8192));
+      const line = text("METADATA_BLOCK_PICTURE=" + btoa(s));
+      parts.push(le(line.length), line);
+    }
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out;
   }
 
   function resetTransfers() {
@@ -1599,12 +1620,11 @@
       if (now - d.at > 4000 && now - d.asked > 4000) { d.asked = now; send({ type: "get", fid, at: d.got }); } // …or the request, or a piece: ask again from there
     }
     const keep = new Set(files.map(fidOf).concat(recent));
-    for (const [fid, url] of have) {
+    for (const fid of Array.from(have.keys())) {
       const m = mine.get(fid);
       if (m ? !m.uri || next.has(fid) : keep.has(fid)) continue;
       if (audio && audio.dataset.fid === fid) dropAudio();
-      URL.revokeObjectURL(url);
-      have.delete(fid);
+      forget(fid);
     }
     for (const fid of loading.keys()) if (!keep.has(fid)) loading.delete(fid);
   }
@@ -1627,7 +1647,7 @@
     if (d.got % ACK_EVERY === 0 || d.got === d.of) { d.acked = now; send({ type: "got", fid: h.fid, seq: d.got - 1 }); }
     if (d.got < d.of) { if (now - d.drawn > 300) { d.drawn = now; emit("sync"); } return; }
     loading.delete(h.fid);
-    have.set(h.fid, URL.createObjectURL(new Blob(d.parts, { type: d.type || "audio/mpeg" })));
+    take(h.fid, new Blob(d.parts, { type: d.type || "audio/mpeg" }));
     sync();
     emit();
   }
@@ -1685,7 +1705,7 @@
     if (p && p.then) p.then(() => { blocked = false; sync(); }, () => {});
   }
   function fileSeek(ms) {
-    if (!canControl()) return deny();
+    if (!canControl()) { if (shown) tellFile(); return deny(); } // Spotify's time bar jumps back
     if (Number.isFinite(ms)) command({ type: "seek", pos: Math.max(0, Math.round(ms)) });
     return done();
   }
@@ -1729,7 +1749,7 @@
       a.currentTime = exp;
       a.playbackRate = 1;
       const p = a.play();
-      if (p && p.catch) p.catch((e) => { if (e && e.name === "NotAllowedError") { blocked = true; setSync("blocked"); } });
+      if (p && p.catch) p.catch((e) => { if (e && e.name === "NotAllowedError") { blocked = true; if (T.room) showFile("blocked"); } });
       return "loading";
     }
     // In step: far off, jump; a little off, run a touch faster or slower.
@@ -1737,6 +1757,169 @@
     if (Math.abs(drift) > 0.3) { a.currentTime = exp + 0.03; a.playbackRate = 1; return "loading"; }
     a.playbackRate = Math.abs(drift) > 0.04 ? (drift > 0 ? 0.97 : 1.03) : 1;
     return "ok";
+  }
+
+  /* ---- a file in Spotify's player ---- */
+  // While a file is on, Spotify itself is paused and would go on showing its
+  // last song. So its player hears about the file instead, as a song from Local
+  // Files: the bar, the big view next to the page, themes and add-ons all get
+  // the title, artist, cover and time, and their buttons steer the file. What
+  // Spotify really does stays in `real`, for us.
+
+  const PIC = "spotify:localfileimage:"; // where Spotify looks for covers of Local Files: this and the song's link
+  const made = new WeakSet();            // the states that aren't Spotify's own
+  let shown = null, real = null, readied = false, eyes = [], noCover = "";
+
+  const STEER = {
+    canPause: true, canResume: true, canSeek: true, canSkipPrevious: true, canSkipNext: true,
+    disallowPausingReasons: [], disallowResumingReasons: [], disallowSeekingReasons: [], disallowSkippingPreviousReasons: [], disallowSkippingNextReasons: [],
+  };
+  // Before it played anything, Spotify's player has no state at all. This is
+  // one with every part that its own views ask for.
+  const BLANK = {
+    sessionId: "", playbackId: null, item: null, context: { uri: "", metadata: {} }, index: { pageURI: null, pageIndex: null, itemIndex: null },
+    timestamp: 0, positionAsOfTimestamp: 0, duration: 0, speed: 1, speedEsperanto: 1, hasContext: false, isPaused: true, isBuffering: false,
+    shuffle: false, smartShuffle: false, repeat: 0, previousItems: [], nextItems: [], signals: [], mediaPlaybackMode: "audio",
+    playbackQuality: { bitrateLevel: 0, strategy: 0, targetBitrateLevel: 0, targetBitrateAvailable: false, losslessStatus: 0 },
+    restrictions: {
+      ...STEER, canToggleRepeatContext: true, canToggleRepeatTrack: true, canToggleShuffle: true, canToggleSmartShuffle: true,
+      disallowSettingPlaybackSpeedReasons: [], disallowTogglingRepeatContextReasons: [], disallowTogglingRepeatTrackReasons: [], disallowTogglingShuffleReasons: [],
+      disallowTransferringPlaybackReasons: [], disallowAddToQueueReasons: [], disallowSetQueueReasons: [], disallowSignals: {},
+    },
+  };
+
+  // Spotify's player tells everyone what's new through its events. While a
+  // file is shown, they hear about the file and only we get the real news.
+  // Gives back how to let go, or null for a Spotify that works differently:
+  // that one goes on showing its own song.
+  function tap(a) {
+    let ev = null;
+    try { ev = a.getEvents(); real = a.getState(); } catch (_) {}
+    if (!ev || typeof ev.emit !== "function") return null;
+    const own = Object.prototype.hasOwnProperty.call(ev, "emit"), emit = ev.emit;
+    const ours = ev.emit = function (name, state, ...rest) {
+      if (name === "update" && !made.has(state)) {
+        real = state;
+        if (shown) {
+          nudge(); // a media key can start Spotify's own song
+          if (!isAd(state && state.item)) state = fileState();
+        }
+      }
+      return emit.call(this, name, state, ...rest);
+    };
+    return () => { if (ev.emit !== ours) return; if (own) ev.emit = emit; else delete ev.emit; };
+  }
+  // Once, before the first file.
+  function ready() {
+    if (readied) return;
+    readied = true;
+    // The web player has no Local Files and says so with an error, where its
+    // views wait for a list.
+    const lf = M.cfg.platform === "web" && spice().Platform.LocalFilesAPI;
+    if (lf && lf.getTracks) { const get = lf.getTracks; lf.getTracks = (...a) => get.apply(lf, a).catch(() => []); }
+    const mini = window.documentPictureInPicture; // the miniplayer is a page of its own
+    if (mini) mini.addEventListener("enter", (e) => { if (shown) watch(e.window.document); });
+  }
+  function fileState() {
+    const f = shown;
+    const st = {
+      ...BLANK, ...real, item: f.item, context: { uri: "spotify:internal:local-files", url: "context://spotify:internal:local-files", metadata: {} }, index: BLANK.index,
+      positionAsOfTimestamp: Math.round(f.pos), timestamp: f.at, duration: f.ms, speed: 1, speedEsperanto: 1, hasContext: true, isPaused: f.paused, isBuffering: f.buffering,
+      signals: [], mediaPlaybackMode: "audio", playbackQuality: BLANK.playbackQuality, restrictions: { ...BLANK.restrictions, ...(real && real.restrictions), ...STEER },
+    };
+    made.add(st);
+    return st;
+  }
+  function tell(state) {
+    try {
+      const p = api().getEvents().emit("update", state);
+      if (p && p.catch) p.catch((e) => warn("player", e));
+    } catch (e) { warn("player", e); }
+  }
+  // Where the bar is by now. Told again, Spotify only moves it if that's new.
+  const barAt = (f) => f.pos + (f.paused || f.buffering ? 0 : Date.now() - f.at);
+  function tellFile() {
+    shown.pos = barAt(shown);
+    shown.at = Date.now();
+    tell(fileState());
+  }
+
+  // Its link says artist, title and length: that's where Spotify's own views
+  // get them from. One from your Local Files keeps its own link if it says the
+  // same, so adding it to a playlist adds the real one.
+  function fileItem(t, pic, ms) {
+    const part = (v) => encodeURIComponent(String(v).replace(/\p{Surrogate}/gu, "")).replace(/%20/g, "+");
+    const own = (mine.get(fidOf(t)) || {}).uri || "", [artist, , title] = own.split(":").slice(2).map(unlink);
+    const uri = own && artist === t.artists && title === t.name ? own : "spotify:local:" + [t.artists, "", t.name, Math.round(ms / 1000)].map(part).join(":");
+    const images = ["small", "standard", "large", "xlarge"].map((label) => ({ url: pic, label }));
+    return {
+      type: "track", uri, uid: "moggtify", name: t.name,
+      artists: [{ type: "artist", uri: "", name: t.artists }], album: { type: "album", uri: "", name: "", images }, images, duration: { milliseconds: ms },
+      mediaType: "audio", provider: "context", isLocal: true, isExplicit: false, is19PlusOnly: false, hasAssociatedVideo: false,
+      metadata: { title: t.name, artist_name: t.artists, album_title: "", duration: String(ms), image_small_url: pic, image_url: pic, image_large_url: pic, image_xlarge_url: pic },
+    };
+  }
+  const standIn = (uri) => !!shown && uri === shown.item.uri && uri !== (mine.get(shown.fid) || {}).uri; // no real song
+
+  // Paused, for all or just for you. A file that waits for everyone isn't: it's
+  // about to start.
+  const stopped = (r) => hold || blocked || (r.play.paused && !(r.wait && r.now && r.wait.qid === r.now.qid));
+
+  // The file that's on, the way it goes for you. state: what enforceFile said.
+  function showFile(state) {
+    setSync(state);
+    if (!patched || !patched.untap) return;
+    ready();
+    const r = T.room, t = r.now, fid = fidOf(t), ms = t.duration || 0, now = Date.now(), st = api().getState();
+    const paused = stopped(r) || state === "unavailable", buffering = !paused && (r.play.paused || !have.has(fid));
+    const same = !!shown && shown.qid === t.qid && shown.paused === paused && shown.buffering === buffering;
+    // Where it is: where the lobby is, or where it stopped just for you.
+    let pos = expected(r);
+    if (!r.play.paused && (paused || buffering)) pos = same ? shown.pos : audio && audio.dataset.fid === fid ? audio.currentTime * 1000 : pos;
+    const pic = covers.get(fid) || (noCover = noCover || URL.createObjectURL(new Blob([NOTE], { type: "image/svg+xml" })));
+    if (same && shown.pic === pic && shown.ms === ms && (made.has(st) || now - shown.at < 300)) {
+      const bar = barAt(shown);
+      if (Math.abs(Math.min(bar, ms || bar) - pos) < 400) return; // Spotify's time bar is right
+    }
+    const old = shown;
+    shown = { qid: t.qid, fid, ms, paused, buffering, pos, at: now, pic, item: fileItem(t, pic, ms), over: 0 };
+    if (!old) for (const d of pages()) watch(d);
+    else if (old.pic !== pic) for (const d of pages()) for (const i of d.images) if (i.getAttribute("src") === old.pic) i.src = pic;
+    tellFile();
+  }
+  // Something else is on. Spotify's player keeps the file until the lobby's
+  // next song is there, or its old one would show up in between.
+  function hideFile(soon) {
+    if (!shown) return;
+    const next = T.room && T.room.now, L = soon && next ? local() : null;
+    if (L && L.uri !== next.uri && !hold && !failed.has(next.qid)) {
+      shown.over = shown.over || Date.now();
+      if (Date.now() - shown.over < 3000) return;
+    }
+    for (const eye of eyes) eye.disconnect();
+    eyes = [];
+    shown = null;
+    tell(real || BLANK);
+  }
+
+  // The cover: Spotify looks for one under the song's link. It only has those
+  // of its own Local Files, so ours goes in wherever it asks for this one.
+  const NOTE = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 64 64"><path fill="#282828" d="M0 0h64v64H0z"/><g transform="translate(20 20)" fill="none" stroke="#8a8a8a" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></g></svg>';
+  const pages = () => { const mini = window.documentPictureInPicture; return [document].concat((mini && mini.window && mini.window.document) || []); };
+  function paint(img) {
+    const src = img.getAttribute("src") || "";
+    if (src.startsWith(PIC) && unlink(src.slice(PIC.length)) === unlink(shown.item.uri.slice(14))) img.src = shown.pic;
+  }
+  function watch(doc) {
+    const eye = new MutationObserver((list) => {
+      for (const m of list) {
+        if (m.type === "attributes") paint(m.target);
+        else for (const n of m.addedNodes) if (n.localName === "img") paint(n); else if (n.firstElementChild) for (const i of n.getElementsByTagName("img")) paint(i);
+      }
+    });
+    eye.observe(doc, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+    eyes.push(eye);
+    for (const i of doc.images) paint(i);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1891,7 +2074,7 @@
     const can = canControl();
     const by = who(r, t.by);
     const grp = t.g != null && r.groups ? r.groups[t.g] : null;
-    const paused = r.play.paused || hold || blocked;
+    const paused = stopped(r);
     const file = isFile(t);
     const bar = el("div", {
       class: "mogg-tg-bar", role: "slider", "aria-label": "Song position", "aria-valuemin": "0", "aria-valuemax": String(Math.round((t.duration || 0) / 1000)),
@@ -1903,7 +2086,7 @@
       },
     }, el("i"));
     return el("section", { class: "mogg-tg-now" },
-      cover(t.image, "mogg-tg-cover", file ? IC.file : null),
+      cover(t.image || covers.get(fidOf(t)), "mogg-tg-cover", file ? IC.file : null),
       el("div", { class: "mogg-tg-now-txt" },
         el("b", { title: t.name }, t.name),
         el("p", null, t.artists || (file ? "Audio file" : "")),
@@ -1922,7 +2105,7 @@
   function trackRow(r, t, i, acts) {
     return el("li", { class: "mogg-tg-row" },
       el("span", { class: "mogg-tg-n" }, String(i + 1)),
-      cover(t.image, "mogg-tg-thumb", isFile(t) ? IC.file : null),
+      cover(t.image || covers.get(fidOf(t)), "mogg-tg-thumb", isFile(t) ? IC.file : null),
       el("div", { class: "mogg-tg-row-txt" }, el("b", { title: t.name }, t.name), el("span", null, t.artists || (isFile(t) ? "Audio file" : ""))),
       el("span", { class: "mogg-tg-who" }, who(r, t.by)),
       acts ? el("div", { class: "mogg-tg-acts" }, acts) : el("span"));
@@ -2231,7 +2414,6 @@
   async function start() {
     for (let i = 0; i < 120 && !api(); i++) await M.sleep(500);
     const S = spice();
-    const nudge = () => { if (T.status === "live") { clearTimeout(kickTimer); kickTimer = setTimeout(() => sync(), 60); } };
     if (S && S.Player && typeof S.Player.addEventListener === "function") {
       S.Player.addEventListener("onplaypause", nudge);
       S.Player.addEventListener("songchange", nudge);

@@ -777,7 +777,7 @@
   /* ------------------------------------------------------------------ */
 
   const SEL = {
-    widget: '[data-testid="now-playing-widget"]',
+    widget: '[data-testid^="now-playing-widget"]', // "-v2" these days
     title: '[data-testid="context-item-info-title"]',
     subtitles: '[data-testid="context-item-info-subtitles"]',
     artist: '[data-testid="context-item-info-artist"]',
@@ -1011,6 +1011,7 @@
     if (S && typeof S.showNotification === "function" && tryCall(() => S.showNotification(String(message), false, ms))) return;
     if (!document.body) return;
     if (!toastWrap || !toastWrap.isConnected) {
+      setStyle("toast", TOAST_CSS);
       toastWrap = el("div", { class: "mogg-ui mogg-toast-wrap", role: "status", "aria-live": "polite" });
       document.body.appendChild(toastWrap);
     }
@@ -2712,11 +2713,6 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 .mogg-x:hover{color:var(--mh-text);background:var(--mh-fill2);transform:scale(1.06)}
 .mogg-hub kbd,.mogg-hubview kbd{display:inline-block;font:700 11px/1 var(--encore-body-font-stack,system-ui,sans-serif);padding:4px 6px;border-radius:5px;background:var(--mh-fill2);color:var(--mh-text);box-shadow:inset 0 -1px 0 rgba(0,0,0,.3)}
 
-.mogg-toast-wrap{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);z-index:2147483000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;font-family:var(--encore-body-font-stack,system-ui,sans-serif)}
-.mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
-.mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
-@keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
-
 /* ---- marketplace tab ---- */
 .mogg-market{min-height:60vh}
 .mogg-market-slot{margin:0 -8px}
@@ -2970,9 +2966,18 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
 }
 @media (prefers-reduced-motion:reduce){
 .mogg-hubview,.mogg-hub-scrim,.mogg-design,.mogg-switch::after,.mogg-check,.mogg-sw,.mogg-btn,.mogg-tab{transition:none!important}
-.mogg-pane,.mogg-toast,.mogg-pill i,.mogg-upd-bar>i{animation:none!important}
+.mogg-pane,.mogg-pill i,.mogg-upd-bar>i{animation:none!important}
 .mogg-hubview.dialog{transform:none!important}
 }`;
+
+  // Notices where there are none of Spotify's own (the web player). They also
+  // come up before anyone opened the Moggtify page, so without UI_CSS.
+  const TOAST_CSS = `
+.mogg-toast-wrap{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);z-index:2147483000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;font-family:var(--encore-body-font-stack,system-ui,sans-serif)}
+.mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
+.mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
+@keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.mogg-toast{animation:none}}`;
 
   // The update card. Separate from UI_CSS so it costs nothing until needed.
   const NOTIFY_CSS = `

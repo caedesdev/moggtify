@@ -10,9 +10,10 @@
  *   ?device=Laptop  Spotify plays on another computer
  *   ?jam=Max        you're in a Spotify Jam with Max
  * PlayerAPI has the real method names, so Moggtify can steer it the way it
- * steers Spotify. The left sidebar becomes two clickable playlists and Local
- * Files; right-click a list or song for Spotify's "Add to queue" and items
- * extensions registered with Spicetify.ContextMenu.
+ * steers Spotify, and passes its news on like the real one: everyone, the bar
+ * included, only knows what an "update" said. The left sidebar becomes two
+ * clickable playlists and Local Files; right-click a list or song for Spotify's
+ * "Add to queue" and items extensions registered with Spicetify.ContextMenu.
  */
 (function () {
   const q = new URLSearchParams(location.search);
@@ -91,26 +92,34 @@
   const listeners = {};
   const fire = (n) => (listeners[n] || []).slice().forEach((f) => { try { f({ data: S.Player.data }); } catch (e) { console.error(e); } });
 
+  class Events {
+    constructor() { this._all = {}; }
+    addListener(n, f) { (this._all[n] = this._all[n] || []).push(f); return () => this.removeListener(n, f); }
+    removeListener(n, f) { this._all[n] = (this._all[n] || []).filter((x) => x !== f); }
+    async emit(n, data) { await null; for (const f of (this._all[n] || []).slice()) f({ data }); }
+  }
+
+  const progress = (st) => (st ? st.positionAsOfTimestamp + (st.isPaused || st.isBuffering ? 0 : Date.now() - st.timestamp) : 0);
+
   class PlayerAPI {
     constructor() {
+      this._state = null;
+      this._events = new Events();
+      this._events.addListener("update", ({ data }) => { this._state = data; });
       this._s = { list: [], idx: -1, queue: [], item: null, paused: true, pos: 0, at: Date.now(), loading: 0, ad: null, then: null, played: 0 };
       this.calls = [];
       setInterval(() => this._tick(), 100);
     }
     _now() { const s = this._s; return s.paused ? s.pos : s.pos + (Date.now() - s.at); }
     _item() { return this._s.ad || this._s.item; }
-    getState() {
+    getEvents() { return this._events; }
+    getState() { return this._state; }
+    _publish() {
       const s = this._s, item = this._item();
-      return { item, isPaused: s.paused, isBuffering: !!s.loading, positionAsOfTimestamp: Math.round(this._now()), timestamp: Date.now(), duration: item ? item.duration.milliseconds : 0, shuffle: false };
-    }
-    _publish(song) {
-      const it = this._item(), s = this._s;
-      S.Player.data = {
-        isPaused: s.paused, positionAsOfTimestamp: Math.round(this._now()), timestamp: Date.now(),
-        item: it ? { uri: it.uri, type: it.type, metadata: { title: it.name, artist_name: it.artists[0].name, image_url: window.__mockCover }, duration: it.duration } : null,
-      };
-      if (song) fire("songchange");
-      fire("onplaypause");
+      this._events.emit("update", {
+        item, context: { uri: "", metadata: {} }, hasContext: !!item, isPaused: s.paused, isBuffering: !!s.loading, speed: 1, shuffle: false,
+        positionAsOfTimestamp: Math.round(this._now()), timestamp: Date.now(), duration: item ? item.duration.milliseconds : 0,
+      });
     }
     // Starting a song takes a moment, like the real thing. An ad may come first.
     _load(track, pos, paused) {
@@ -120,14 +129,15 @@
       s.loading = setTimeout(() => {
         s.loading = 0;
         s.item = track; s.pos = Math.max(0, Math.min(pos || 0, track.duration.milliseconds)); s.at = Date.now(); s.paused = !!paused;
-        this._publish(true);
+        this._publish();
       }, 150 + Math.random() * 250);
+      this._publish();
     }
     _adDue() { const every = Number(q.get("ads")) * 1000; return every > 0 && this._s.played >= every; }
     _startAd() {
       const s = this._s;
       s.played = 0; s.ad = AD; s.pos = 0; s.at = Date.now(); s.paused = false;
-      this._publish(true);
+      this._publish();
     }
     _tick() {
       const s = this._s;
@@ -138,7 +148,7 @@
       if (s.ad) { // the ad is over: on with what was next
         s.ad = null;
         const t = s.then; s.then = null;
-        if (t) { s.item = t.track; s.pos = 0; s.at = Date.now(); s.paused = !!t.paused; this._publish(true); }
+        if (t) { s.item = t.track; s.pos = 0; s.at = Date.now(); s.paused = !!t.paused; this._publish(); }
         else this._advance();
         return;
       }
@@ -159,6 +169,7 @@
       const uri = ctx && ctx.uri;
       let list = [], idx = 0;
       if (BY_URI[uri]) list = [BY_URI[uri]];
+      else if (/^spotify:station:/.test(uri)) list = [SONGS[13]]; // a radio: nobody can look up what it plays
       else if (PLAYLISTS[uri] || uri === LOCAL_FILES) {
         list = uri === LOCAL_FILES ? LOCAL : PLAYLISTS[uri].items;
         const sk = opts.skipTo || {};
@@ -168,15 +179,15 @@
       this._s.list = list; this._s.idx = idx;
       this._load(list[idx], opts.seekTo || 0, !!opts.paused);
     }
-    async pause() { const s = this._s; this.calls.push(["pause"]); if (s.paused) return; s.pos = this._now(); s.at = Date.now(); s.paused = true; this._publish(false); }
-    async resume() { const s = this._s; this.calls.push(["resume"]); if (!s.paused || !this._item()) return; s.at = Date.now(); s.paused = false; this._publish(false); }
+    async pause() { const s = this._s; this.calls.push(["pause"]); if (s.paused) return; s.pos = this._now(); s.at = Date.now(); s.paused = true; this._publish(); }
+    async resume() { const s = this._s; this.calls.push(["resume"]); if (!s.paused || !this._item()) return; s.at = Date.now(); s.paused = false; this._publish(); }
     async seekTo(ms) {
       this.calls.push(["seekTo", ms]);
       if (!Number.isInteger(ms)) throw new RangeError("seekTo must be a whole number (BigInt)");
       const s = this._s, it = this._item();
       if (!it || s.ad) return;
       s.pos = Math.max(0, Math.min(ms, it.duration.milliseconds)); s.at = Date.now();
-      this._publish(false);
+      this._publish();
     }
     async seekBy(d) { return this.seekTo(Math.round(this._now() + d)); }
     async skipToNext() { this.calls.push(["skipToNext"]); this._advance(); }
@@ -290,12 +301,20 @@
     play() { return api.resume(); }, pause() { return api.pause(); },
     next() { return api.skipToNext(); }, back() { return api.skipToPrevious(); },
     seek(p) { const d = api.getState().duration; return api.seekTo(Math.round(p <= 1 ? p * d : p)); },
-    getProgress: () => api.getState().positionAsOfTimestamp,
+    getProgress: () => progress(api.getState()),
     getDuration: () => api.getState().duration,
     isPlaying: () => !api.getState().isPaused,
     playUri(uri, ctx = {}, opts = {}) { return api.play({ uri }, ctx, opts); },
   });
-  api._publish(false);
+  // What Spicetify makes of the player's news.
+  api.getEvents().addListener("update", ({ data: st }) => {
+    const it = st.item, was = S.Player.data, now = it ? { ...st, item: { ...it, metadata: { title: it.name, artist_name: it.artists[0].name, image_url: window.__mockCover, ...it.metadata } } } : null;
+    S.Player.data = now;
+    if ((was && was.item.uri) !== (now && now.item.uri)) fire("songchange");
+    if ((was && was.isPaused) !== (now && now.isPaused)) fire("onplaypause");
+  });
+  S.Player.data = null;
+  api._publish();
   window.__mockPlayer = api;
 
   // The left sidebar: two playlists and Local Files, like Spotify's own lists.
@@ -378,17 +397,23 @@
     setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
   }
 
-  // The now playing bar, driven by the fake player.
+  // The now playing bar, driven by what the fake player says.
+  let shownPic = null;
   function bar() {
-    const st = api.getState(), it = st.item;
+    const st = api.getState(), it = st && st.item;
+    if (!st) return;
     const $ = (s) => document.querySelector(s);
+    const link = it && it.uri.startsWith("spotify:local:") ? it.uri.split(":").slice(2).map((v) => decodeURIComponent(v.replace(/\+/g, " "))) : null;
     const title = $('[data-testid="context-item-info-title"]'), artist = $('[data-testid="context-item-info-artist"]');
-    if (title) title.textContent = it ? it.name : "Nothing playing";
-    if (artist) artist.textContent = it ? it.artists[0].name : "";
+    if (title) title.textContent = link ? link[2] : it ? it.name : "Nothing playing";
+    if (artist) artist.textContent = link ? link[0] : it ? it.artists[0].name : "";
+    const pic = link ? it.uri.replace("spotify:local:", "spotify:localfileimage:") : window.__mockCover || "", img = $('[data-testid="cover-art-image"]');
+    if (img && pic !== shownPic) img.src = shownPic = pic; // like Spotify's: only when it changes
     const pos = $('[data-testid="playback-position"]'), dur = $('[data-testid="playback-duration"]'), prog = $(".prog i");
-    if (pos) pos.textContent = fmt(st.positionAsOfTimestamp);
+    const at = Math.min(progress(st), st.duration);
+    if (pos) pos.textContent = fmt(at);
     if (dur) dur.textContent = fmt(st.duration);
-    if (prog) prog.style.width = st.duration ? (100 * st.positionAsOfTimestamp / st.duration).toFixed(1) + "%" : "0%";
+    if (prog) prog.style.width = st.duration ? (100 * at / st.duration).toFixed(1) + "%" : "0%";
     const pp = $('[data-testid="control-button-playpause"]');
     if (pp) { pp.setAttribute("aria-label", st.isPaused ? "Play" : "Pause"); pp.textContent = st.isPaused ? "▶" : "❚❚"; }
     document.querySelectorAll(".mock-song").forEach((r) => r.classList.toggle("on", !!it && r.dataset.uri === it.uri));
