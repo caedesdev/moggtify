@@ -397,7 +397,7 @@ svg{display:block}
 const svg = (d, w = 2) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const fsvg = (d) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${d}</svg>`;
 const I = {
-  m: svg('<path d="M4.5 18.5V6.8L12 13.6l7.5-6.8v11.7"/>', 3),
+  m: fsvg('<path d="M3 9.7C7.6 6.4 13.8 6.2 19.6 9.1L18.3 11.3C13.4 8.9 8.4 9.1 4.4 11.6Z"/><path d="M4.5 13.5C8.5 10.9 13.5 10.8 18 13.2L16.8 15C13 13 9 13.1 5.8 15.1Z"/><path d="M6.4 16.9C9.5 15.1 13.1 15 16.4 16.8L15.4 18.2C12.7 16.8 9.8 16.9 7.5 18.2Z"/>'),
   install: svg('<path d="M12 3.5v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 15.5v2A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5v-2"/>', 2.1),
   repair: svg('<path d="M14.7 6.3a4 4 0 0 0 5 5L21 12.6a6 6 0 0 1-7.6 1.2L7 20.2a2 2 0 0 1-2.8-2.8l6.4-6.4A6 6 0 0 1 11.4 3l1.3 1.3a4 4 0 0 0 2 2z"/>', 1.9),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12a2 2 0 0 0 2 1.8h7a2 2 0 0 0 2-1.8l1-12M9 7V4.5h6V7"/>', 1.9),

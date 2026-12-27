@@ -1,16 +1,16 @@
 package main
 
 import (
-	"embed"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"moggtify"
 )
 
-//go:embed runtime ui winres/icon-256.png
-var assets embed.FS
+var assets = moggtify.Assets
 
 func hasFlag(name string) bool {
 	for _, a := range os.Args[1:] {

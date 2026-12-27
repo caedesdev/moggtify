@@ -34,8 +34,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $hit = Select-String -Path *.go -Pattern 'AppVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
-          if (-not $hit) { Write-Output "::error::No AppVersion constant found in *.go"; exit 1 }
+          $hit = Select-String -Path src/*.go -Pattern 'AppVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $hit) { Write-Output "::error::No AppVersion constant found in src/*.go"; exit 1 }
           $version = $hit.Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") {
             Write-Output "::error file=$($hit.Filename),line=$($hit.LineNumber)::Tag $env:TAG does not match AppVersion $version. Bump AppVersion (and winres/winres.json) or tag v$version."
@@ -87,7 +87,7 @@ jobs:
         run: go test ./...
 
       - name: Build Moggtify-linux-amd64
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 ./src
 
       # The exact file that ships, against the real Spotify package.
       - name: End-to-end with the real Spotify
@@ -100,14 +100,14 @@ jobs:
       # Moggtify Web: the same runtime as a userscript for the web player.
       - name: Build moggtify.user.js
         run: |
-          go run . --dump-userscript dist/moggtify.user.js
+          go run ./src --dump-userscript dist/moggtify.user.js
           node tools/check-userscript.mjs dist/moggtify.user.js
 
       # The runtime alone, for updates that Moggtify loads from inside Spotify.
       - name: Build moggtify-runtime.js
         run: |
-          go run . --dump-extension dist/moggtify.js
-          go run . --dump-update dist/moggtify-runtime.js
+          go run ./src --dump-extension dist/moggtify.js
+          go run ./src --dump-update dist/moggtify-runtime.js
           node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js
 
       - name: Keep the files for publishing

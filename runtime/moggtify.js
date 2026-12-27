@@ -149,7 +149,7 @@
   const P = (d, extra) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"${extra ? " " + extra : ""}>${d}</svg>`;
   const DOT = 'fill="currentColor" stroke="none"';
   const ICONS = {
-    m: P('<path d="M4.5 18.5V6.8L12 13.6l7.5-6.8v11.7"/>', 'stroke-width="3"'),
+    m: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M3 9.7C7.6 6.4 13.8 6.2 19.6 9.1L18.3 11.3C13.4 8.9 8.4 9.1 4.4 11.6Z"/><path d="M4.5 13.5C8.5 10.9 13.5 10.8 18 13.2L16.8 15C13 13 9 13.1 5.8 15.1Z"/><path d="M6.4 16.9C9.5 15.1 13.1 15 16.4 16.8L15.4 18.2C12.7 16.8 9.8 16.9 7.5 18.2Z"/></svg>',
     designs: P(`<path d="M12 3.5a8.5 8.5 0 0 0 0 17c1.1 0 1.8-.8 1.8-1.8 0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3.1h2.1c2.1 0 3.8-1.8 3.8-4 0-3.7-3.8-6.9-8.5-6.9z"/><circle cx="7.6" cy="11.4" r="1.2" ${DOT}/><circle cx="10.2" cy="7.5" r="1.2" ${DOT}/><circle cx="14.9" cy="7.6" r="1.2" ${DOT}/>`),
     extras: P('<path d="M11 3.5l1.9 5.2 5.1 1.8-5.1 1.9L11 17.6l-1.9-5.2L4 10.5l5.1-1.8z"/><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>'),
     installed: P('<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><path d="M17 13.8v6.4M13.8 17h6.4"/>'),

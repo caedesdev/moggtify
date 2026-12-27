@@ -6,7 +6,7 @@ Thanks for helping make Moggtify better. This page covers setup, the preview too
 
 Moggtify patches a real application, so please be careful while developing.
 
-- **Never test against your real Spotify without a backup.** A loader built from source (`go run .` or `.\build.ps1`) is the real thing: Install, Repair and Delete act on your actual Spotify and Spicetify setup.
+- **Never test against your real Spotify without a backup.** A loader built from source (`go run ./src` or `.\build.ps1`) is the real thing: Install, Repair and Delete act on your actual Spotify and Spicetify setup.
 - Prefer the safe tools: the [UI previews](#working-on-the-loader-ui) mock the Go bridge, the [unit tests](#tests) use throwaway folders, and the [sandbox tests](#sandbox-integration-tests) work on a copy of Spotify.
 - For end-to-end runs, use Windows Sandbox or a VM, or back up first. Close Spotify, then:
 
@@ -33,8 +33,8 @@ The Linux version builds on any system with Go: `CGO_ENABLED=0 GOOS=linux GOARCH
 
 The [project layout](README.md#project-layout) is in the README. Two contracts tie the pieces together:
 
-- **Loader ↔ Go bridge.** Documented at the top of [`app.go`](app.go): `mogg_state`, `mogg_install`, `mogg_repair`, `mogg_uninstall`, `mogg_check_update`, `mogg_update`, `mogg_update_mode`, `mogg_open`, `mogg_quit`, plus the `progress`, `done`, `error` and `update` events delivered through `window.__mogg`. [`tools/preview/mock-bridge.js`](tools/preview/mock-bridge.js) implements the same contract for previews; keep the two in sync.
-- **In-Spotify bundle.** `buildExtras` in [`catalog.go`](catalog.go) concatenates `window.__MOGG_CONFIG`, `window.__MOGG_THEMES` (`runtime/themes.json`), `window.__MOGG_EXTENSIONS` (`runtime/extensions.json`), `runtime/moggtify.js` and every `runtime/extensions/<id>.js` into the single Spicetify extension `moggtify.js`.
+- **Loader ↔ Go bridge.** Documented at the top of [`src/app.go`](src/app.go): `mogg_state`, `mogg_install`, `mogg_repair`, `mogg_uninstall`, `mogg_check_update`, `mogg_update`, `mogg_update_mode`, `mogg_open`, `mogg_quit`, plus the `progress`, `done`, `error` and `update` events delivered through `window.__mogg`. [`tools/preview/mock-bridge.js`](tools/preview/mock-bridge.js) implements the same contract for previews; keep the two in sync.
+- **In-Spotify bundle.** `buildExtras` in [`src/catalog.go`](src/catalog.go) concatenates `window.__MOGG_CONFIG`, `window.__MOGG_THEMES` (`runtime/themes.json`), `window.__MOGG_EXTENSIONS` (`runtime/extensions.json`), `runtime/moggtify.js` and every `runtime/extensions/<id>.js` into the single Spicetify extension `moggtify.js`.
 
 ## Product rules
 
@@ -96,7 +96,7 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 To see the exact file Install writes into Spicetify:
 
 ```powershell
-go run . --dump-extension dist/moggtify.js
+go run ./src --dump-extension dist/moggtify.js
 ```
 
 - Prefer Spicetify's stable class names (`.main-topBar-…`, `.main-actionButtons`) and `data-testid` attributes over Spotify's hashed class names.
@@ -106,8 +106,8 @@ go run . --dump-extension dist/moggtify.js
 - `node tools/check-wheel.mjs` plays mouse wheels and touchpad swipes to Wheel Volume and checks how far the volume moves. CI runs it.
 - While a file plays in a lobby, `together.js` tells Spotify's player about it as a song from Local Files: it wraps `emit` of `PlayerAPI.getEvents()` and sends an `update` of its own. The preview's `mock-player.js` passes its news on the same way.
 - The bundler wraps each extra in `try/catch`, so one broken extra can't take down the others. Keep extras self-contained anyway.
-- The same runtime ships as Moggtify Web: `go run . --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.
-- Without the helper, Moggtify updates itself from inside Spotify: `go run . --dump-update dist/moggtify-runtime.js` writes the file for it, `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it, and `tools/preview/spotify.html?upd=gh-available` plays it through. Only the runtime is new then, so it has to get along with an older `runtime/app` and an older helper.
+- The same runtime ships as Moggtify Web: `go run ./src --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.
+- Without the helper, Moggtify updates itself from inside Spotify: `go run ./src --dump-update dist/moggtify-runtime.js` writes the file for it, `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it, and `tools/preview/spotify.html?upd=gh-available` plays it through. Only the runtime is new then, so it has to get along with an older `runtime/app` and an older helper.
 
 ## Tests
 
@@ -122,7 +122,7 @@ The lobby server has its own tests: `npm test` in `together/` for the lobby rule
 
 ### Sandbox integration tests
 
-Three opt-in tests in [`sandbox_test.go`](sandbox_test.go) run the real Spicetify engine against a copy of Spotify. They never start or kill processes and download nothing.
+Three opt-in tests in [`src/sandbox_test.go`](src/sandbox_test.go) run the real Spicetify engine against a copy of Spotify. They never start or kill processes and download nothing.
 
 - `TestSandboxPatch` (`MOGG_SANDBOX=1`) writes the config, runs backup and apply, re-applies, then restores and expects a clean client.
 - `TestSandboxSpotifyUpdate` (`MOGG_SANDBOX=update`) simulates a Spotify update by dropping a fresh `xpui.spa` next to the patched client, re-applies the way Repair and the update helper do, then restores.
@@ -180,7 +180,7 @@ Use the [bug report form](https://github.com/caedesdev/moggtify/issues/new/choos
 
 ## Releases (maintainers)
 
-1. Bump `AppVersion` in [`paths.go`](paths.go) and the version fields in [`winres/winres.json`](winres/winres.json).
+1. Bump `AppVersion` in [`src/paths.go`](src/paths.go) and the version fields in [`winres/winres.json`](winres/winres.json).
 2. Commit, then tag and push:
 
    ```powershell

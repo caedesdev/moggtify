@@ -387,9 +387,9 @@ The first command writes a preview to open in any browser; add a query such as `
 
 **More helpers**
 
-- `go run . --dump-extension dist/moggtify.js` writes the in-Spotify bundle exactly as Install would.
-- `go run . --dump-userscript dist/moggtify.user.js` writes Moggtify Web, the file the release ships. `node tools/check-userscript.mjs dist/moggtify.user.js` checks it; `node tools/web-check.mjs dist/moggtify.user.js` tries it on open.spotify.com in a headless Edge or Chrome with a temporary profile and saves screenshots.
-- `go run . --dump-update dist/moggtify-runtime.js` writes the file for updates without the helper. The release workflow attaches it to the release and puts it on the `updates` branch (`tools/publish-update.sh`), because Spotify's page can't load release files. `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it and how it starts; `tools/preview/spotify.html?upd=gh-available` plays the whole update through.
+- `go run ./src --dump-extension dist/moggtify.js` writes the in-Spotify bundle exactly as Install would.
+- `go run ./src --dump-userscript dist/moggtify.user.js` writes Moggtify Web, the file the release ships. `node tools/check-userscript.mjs dist/moggtify.user.js` checks it; `node tools/web-check.mjs dist/moggtify.user.js` tries it on open.spotify.com in a headless Edge or Chrome with a temporary profile and saves screenshots.
+- `go run ./src --dump-update dist/moggtify-runtime.js` writes the file for updates without the helper. The release workflow attaches it to the release and puts it on the `updates` branch (`tools/publish-update.sh`), because Spotify's page can't load release files. `node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js` checks it and how it starts; `tools/preview/spotify.html?upd=gh-available` plays the whole update through.
 - Set `MOGG_DEBUG=1` before starting the loader to enable the WebView2 DevTools.
 - Set `MOGG_UI=browser` to get the Linux-style window on Windows: the same page, served on `127.0.0.1` and opened in your browser. `MOGG_NO_BROWSER=1` only prints its address.
 - `tools/linux-e2e.sh` is the Linux end-to-end test CI runs: it installs the real Spotify package, then install, the helper after a Spotify update, repair, the window and uninstall. It changes the system, so run it only in a throwaway VM.
@@ -397,25 +397,11 @@ The first command writes a preview to open in any browser; add a query such as `
 ## Project layout
 
 ```text
-main.go             entry point: command-line flags; main_*.go opens the window per system
-app.go              loader ↔ Go bridge: mogg_* functions, progress/done/error events
-webui.go            the window on Linux: the loader page on 127.0.0.1, token-checked calls, live events
-cli.go              Linux terminal commands: install, repair, uninstall, status
-engine.go           downloads and drives Spicetify, installs the Marketplace, patch/restore
-catalog.go          the curated extensions and apps, builds the moggtify.js bundle
-userscript.go       Moggtify Web: the same bundle as a userscript for open.spotify.com
-updater.go          finds, downloads, verifies and installs new Moggtify releases
-bridge.go           token-protected 127.0.0.1 API that Spotify uses for update status and Local Files
-localfiles.go       finds the songs in Spotify's Local Files, for Listen together
-sharing.go          config export/import: switches extensions and apps, saves files to Downloads
-spotify.go          finds Spotify, reads its patch status, closes and starts it
-spotifyfind.go      where Spotify lives on Linux (packages, Flatpak, spotify-launcher)
-setup.go            self-install, shortcuts, Installed apps entry, autostart, uninstall
-watcher.go          the update helper: re-applies after Spotify updates, runs the updater
-paths.go            version, folders, config.json, file helpers
-*_windows.go        Windows parts: WebView2 window, registry, mutexes, Win32 helpers (winapi_windows.go)
-*_linux.go          Linux parts: desktop entries, flock locks, signals, write access (perm_linux.go)
-*_test.go           unit tests and the opt-in sandbox integration test
+assets.go           embeds runtime/, ui/ and winres/icon-256.png for the Go binary
+src/                Go application source (main.go, app.go, engine.go, catalog.go,
+                    updater.go, webui.go, cli.go, bridge.go, localfiles.go, sharing.go,
+                    spotify.go, spotifyfind.go, setup.go, watcher.go, paths.go,
+                    userscript.go, *_windows.go, *_linux.go, *_test.go)
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.js (Listen together),
                     tags.js (title, artist and cover of audio files),

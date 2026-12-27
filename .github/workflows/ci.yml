@@ -56,13 +56,13 @@ jobs:
 
       - name: Check Moggtify Web
         run: |
-          go run . --dump-userscript dist/moggtify.user.js
+          go run ./src --dump-userscript dist/moggtify.user.js
           node tools/check-userscript.mjs dist/moggtify.user.js
 
       - name: Check updates from inside Spotify
         run: |
-          go run . --dump-extension dist/moggtify.js
-          go run . --dump-update dist/moggtify-runtime.js
+          go run ./src --dump-extension dist/moggtify.js
+          go run ./src --dump-update dist/moggtify-runtime.js
           node tools/check-update.mjs dist/moggtify.js dist/moggtify-runtime.js
 
       - name: Test the lobby server
@@ -117,7 +117,7 @@ jobs:
           fi
 
       - name: Build Moggtify-linux-amd64
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 ./src
 
       # Installs Spotify from Spotify's own repository, then install, helper,
       # repair, window and uninstall against it.

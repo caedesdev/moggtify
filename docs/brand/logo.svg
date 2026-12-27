@@ -1,13 +1,123 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#9ff7c4"/><stop offset=".5" stop-color="#1ed760"/><stop offset="1" stop-color="#0b8a3b"/>
+    
+    <clipPath id="clip_ft"><circle cx="128" cy="128" r="116"/></clipPath>
+    <linearGradient id="bg_ft" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13251b"/>
+      <stop offset="48%" stop-color="#050b07"/>
+      <stop offset="100%" stop-color="#020503"/>
     </linearGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    <radialGradient id="aura_ft" cx="46%" cy="52%" r="56%">
+      <stop offset="0%" stop-color="#1ed760" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#0d9b42" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#020503" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="topSpec_ft" cx="36%" cy="10%" r="52%">
+      <stop offset="0%" stop-color="#9ff7c4" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#1ed760" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim_ft" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b4ffd4" stop-opacity="0.62"/>
+      <stop offset="32%" stop-color="#1ed760" stop-opacity="0.22"/>
+      <stop offset="72%" stop-color="#1ed760" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#28e46e" stop-opacity="0.46"/>
+    </linearGradient>
+    <filter id="neon_ft" x="-26%" y="-26%" width="152%" height="152%">
+      <feGaussianBlur stdDeviation="5.8" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.12  0 0 0 0 0.85  0 0 0 0 0.39  0 0 0 0.44 0" result="g"/>
+      <feMerge>
+        <feMergeNode in="g"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <linearGradient id="chadG_ft" x1="30" y1="40" x2="196" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#caffdf"/>
+      <stop offset="44%" stop-color="#24e169"/>
+      <stop offset="100%" stop-color="#0b8638"/>
+    </linearGradient>
+    <mask id="mask_ft">
+      <rect width="256" height="256" fill="#fff"/>
+      
+  <!-- Swept-back hair wave grooves (Spotify-curve flow) -->
+  <path d="M 164 56 C 128 43, 91 50, 63 80" fill="none" stroke="#000" stroke-width="7.2" stroke-linecap="round"/>
+  <path d="M 162 73 C 129 61, 96 68, 70 94" fill="none" stroke="#000" stroke-width="5.2" stroke-linecap="round"/>
+  <!-- Sharp squinted hunter-eye slit under heavy brow overhang -->
+  <path d="M 149 109 L 177 104 L 173 111 L 154 114 Z" fill="#000"/>
+  <!-- Tapered diagonal hollow-cheek slash -->
+  <path d="M 116 127 L 153 149 L 147 154 L 112 134 Z" fill="#000"/>
+  <!-- Razor 90° gonial jaw angle & shadow wedge separating jaw from thick neck -->
+  <path d="M 96 144 L 103 176 L 160 188 L 130 195 L 94 182 L 90 148 Z" fill="#000"/>
+  <!-- Crisp minimal ear notch -->
+  <path d="M 90 115 C 82 116, 79 127, 86 136" fill="none" stroke="#000" stroke-width="4.8" stroke-linecap="round"/>
+  <!-- Confident smirk parting -->
+  <path d="M 166 159 L 179 156" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/>
+
+    </mask>
+  
+    <linearGradient id="ft1" x1="156" y1="100" x2="180" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eafff3"/><stop offset="48%" stop-color="#6effa8"/><stop offset="100%" stop-color="#1ed760"/>
+    </linearGradient>
+    <linearGradient id="ft2" x1="172" y1="80" x2="208" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a6ffcb"/><stop offset="48%" stop-color="#22df67"/><stop offset="100%" stop-color="#0f9641"/>
+    </linearGradient>
+    <linearGradient id="ft3" x1="188" y1="62" x2="232" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6effa8"/><stop offset="52%" stop-color="#18c256"/><stop offset="100%" stop-color="#09702f"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="64" fill="url(#tile)"/>
-  <rect x="8" y="8" width="240" height="240" rx="64" fill="url(#shine)"/>
-  <path d="M68 186V82l60 56 60-56v104" fill="none" stroke="#02130a" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <g clip-path="url(#clip_ft)">
+    <rect width="256" height="256" fill="url(#bg_ft)"/>
+    <rect width="256" height="256" fill="url(#aura_ft)"/>
+    <rect width="256" height="256" fill="url(#topSpec_ft)"/>
+    <path d="M 18 226 L 200 18 L 240 18 L 58 226 Z" fill="#8dffc0" fill-opacity="0.05"/>
+
+    <g filter="url(#neon_ft)">
+      <!-- Sculpted Gigachad profile (cleanly balanced inside the orb) -->
+      <g transform="translate(-31, 13) scale(0.92)">
+        <path mask="url(#mask_ft)" fill="url(#chadG_ft)" d="
+  M 56 256
+  L 62 184
+  L 55 142
+  L 51 112
+  L 58 83
+  L 75 58
+  L 103 44
+  L 139 40
+  L 167 48
+  L 174 62
+  L 171 70
+  L 178 90
+  L 185 103
+  L 175 112
+  L 199 138
+  L 196 144
+  L 181 144
+  L 186 153
+  L 179 157
+  L 185 163
+  L 179 169
+  L 190 181
+  L 183 194
+  L 158 197
+  L 132 194
+  L 132 256
+  Z
+"/>
+      </g>
+
+      <!-- 3 BOLD tapered katana blades tilted slightly upward (-11° Spotify swagger!) -->
+      <g transform="rotate(-10, 152, 136)">
+        <!-- Inner bold blade -->
+        <path d="M 157 109 C 181 122, 181 150, 157 163 L 154 152 C 166 144, 166 128, 154 120 Z" fill="url(#ft1)"/>
+        <!-- Middle bold blade -->
+        <path d="M 173 88 C 208 112, 208 160, 173 184 L 169 170 C 191 152, 191 120, 169 102 Z" fill="url(#ft2)"/>
+        <!-- Outer bold blade -->
+        <path d="M 190 68 C 234 102, 234 170, 190 204 L 185 188 C 215 162, 215 110, 185 84 Z" fill="url(#ft3)"/>
+      </g>
+
+      <!-- Razor Mewing glint tucked in upper-right dark void -->
+      <path d="M 178 44.5 Q 180.3 53.7 189.5 56 Q 180.3 58.3 178 67.5 Q 175.7 58.3 166.5 56 Q 175.7 53.7 178 44.5 Z" fill="#f0fff6"/>
+      <path d="M 195 60 Q 196.1 63.9 200 65 Q 196.1 66.1 195 70 Q 193.9 66.1 190 65 Q 193.9 63.9 195 60 Z" fill="#b6ffd5"/>
+    </g>
+  </g>
+  <circle cx="128" cy="128" r="114.6" fill="none" stroke="url(#rim_ft)" stroke-width="2.4"/>
 </svg>

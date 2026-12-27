@@ -1,17 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 128" width="560" height="128">
-  <defs><linearGradient id="t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9ff7c4"/><stop offset=".5" stop-color="#1ed760"/><stop offset="1" stop-color="#0b8a3b"/></linearGradient></defs>
-  <rect x="4" y="4" width="120" height="120" rx="32" fill="url(#t)"/>
-  <path d="M34 93V41l30 28 30-28v52" fill="none" stroke="#02130a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-  <g fill="none" stroke="#f1fbf4" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-    <!-- m --><path d="M160 96V60M160 70q0-10 12-10t12 10v26M184 70q0-10 12-10t12 10v26"/>
-    <!-- o --><circle cx="244" cy="78" r="18"/>
-    <!-- g --><circle cx="296" cy="78" r="18"/><path d="M314 60v42q0 16-18 16-10 0-15-6"/>
-    <!-- g --><circle cx="348" cy="78" r="18"/><path d="M366 60v42q0 16-18 16-10 0-15-6"/>
-    <!-- t --><path d="M392 44v42q0 10 10 10h6M384 62h22"/>
-    <!-- i --><path d="M424 62v34"/>
-    <!-- f --><path d="M462 40h-6q-10 0-10 10v46M438 62h22"/>
-    <!-- y --><path d="M474 60v18q0 18 16 18t16-18V60M506 78v24q0 16-18 16-10 0-15-6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 132" width="600" height="132">
+  <defs>
+    <clipPath id="lf_clip"><circle cx="66" cy="66" r="56"/></clipPath>
+    <linearGradient id="lf_bg" x1="66" y1="10" x2="66" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13251b"/><stop offset="100%" stop-color="#020503"/>
+    </linearGradient>
+    <radialGradient id="lf_aura" cx="46%" cy="52%" r="56%">
+      <stop offset="0%" stop-color="#1ed760" stop-opacity="0.34"/><stop offset="100%" stop-color="#020503" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lf_c" x1="30" y1="40" x2="196" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#caffdf"/><stop offset="44%" stop-color="#24e169"/><stop offset="100%" stop-color="#0b8638"/>
+    </linearGradient>
+    <mask id="lf_m"><rect width="256" height="256" fill="#fff"/>
+  <!-- Swept-back hair wave grooves (Spotify-curve flow) -->
+  <path d="M 164 56 C 128 43, 91 50, 63 80" fill="none" stroke="#000" stroke-width="7.2" stroke-linecap="round"/>
+  <path d="M 162 73 C 129 61, 96 68, 70 94" fill="none" stroke="#000" stroke-width="5.2" stroke-linecap="round"/>
+  <!-- Sharp squinted hunter-eye slit under heavy brow overhang -->
+  <path d="M 149 109 L 177 104 L 173 111 L 154 114 Z" fill="#000"/>
+  <!-- Tapered diagonal hollow-cheek slash -->
+  <path d="M 116 127 L 153 149 L 147 154 L 112 134 Z" fill="#000"/>
+  <!-- Razor 90° gonial jaw angle & shadow wedge separating jaw from thick neck -->
+  <path d="M 96 144 L 103 176 L 160 188 L 130 195 L 94 182 L 90 148 Z" fill="#000"/>
+  <!-- Crisp minimal ear notch -->
+  <path d="M 90 115 C 82 116, 79 127, 86 136" fill="none" stroke="#000" stroke-width="4.8" stroke-linecap="round"/>
+  <!-- Confident smirk parting -->
+  <path d="M 166 159 L 179 156" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/>
+</mask>
+  </defs>
+  <g clip-path="url(#lf_clip)">
+    <rect x="6" y="6" width="120" height="120" fill="url(#lf_bg)"/>
+    <rect x="6" y="6" width="120" height="120" fill="url(#lf_aura)"/>
+    <g transform="translate(4,4) scale(0.484)">
+      <g transform="translate(-31, 13) scale(0.92)">
+        <path mask="url(#lf_m)" fill="url(#lf_c)" d="
+  M 56 256
+  L 62 184
+  L 55 142
+  L 51 112
+  L 58 83
+  L 75 58
+  L 103 44
+  L 139 40
+  L 167 48
+  L 174 62
+  L 171 70
+  L 178 90
+  L 185 103
+  L 175 112
+  L 199 138
+  L 196 144
+  L 181 144
+  L 186 153
+  L 179 157
+  L 185 163
+  L 179 169
+  L 190 181
+  L 183 194
+  L 158 197
+  L 132 194
+  L 132 256
+  Z
+"/>
+      </g>
+      <g transform="rotate(-10, 152, 136)">
+        <path d="M 157 109 C 181 122, 181 150, 157 163 L 154 152 C 166 144, 166 128, 154 120 Z" fill="#c8ffe0"/>
+        <path d="M 173 88 C 208 112, 208 160, 173 184 L 169 170 C 191 152, 191 120, 169 102 Z" fill="#22df67"/>
+        <path d="M 190 68 C 234 102, 234 170, 190 204 L 185 188 C 215 162, 215 110, 185 84 Z" fill="#14b24e"/>
+      </g>
+      <path d="M 178 44.5 Q 180.3 53.7 189.5 56 Q 180.3 58.3 178 67.5 Q 175.7 58.3 166.5 56 Q 175.7 53.7 178 44.5 Z" fill="#f0fff6"/>
+    </g>
   </g>
-  <circle cx="424" cy="44" r="6.5" fill="#f1fbf4"/>
-  <circle cx="530" cy="92" r="8" fill="#1ed760"/>
+  <circle cx="66" cy="66" r="55.2" fill="none" stroke="#1ed760" stroke-opacity="0.48" stroke-width="1.6"/>
+  <text x="144" y="92" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-weight="800" font-size="82" letter-spacing="-3.5" fill="#f1fbf4">moggtify<tspan fill="#1ed760">.</tspan></text>
 </svg>
