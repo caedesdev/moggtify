@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.10.1
+
+- Listen together: `.mov` and `.m4v` video files are now supported alongside `.mp4` and `.webm`.
+- Listen together: videos whose codec Spotify Desktop can't decode natively (like **HEVC / H.265** from QuickTime `.mov` or iPhone clips) are no longer rejected or removed — their exact length is read straight from the file header, everyone in the lobby can download them with one click, and they still play directly in browsers that support the codec.
+- Listen together: video playback no longer flickers or pauses when the Together tab redraws.
+
 ## 1.10.0
 
 - Listen together: anyone in the lobby can download shared files with the new **Download** button on *Now playing* and on every file row in *Up next* (even before it starts playing).

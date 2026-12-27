@@ -46,10 +46,11 @@
   const RATE = 10 * 1024 * 1024;     // bytes a second you send at most: the lobby server refuses more than 12 MB
   const BURST = 20 * 1024 * 1024;    // …after a first burst this big (the server allows 24 MB)
   const ACK_EVERY = 4;               // a download confirms every few pieces
-  const AUDIO_TYPES = "audio/*,video/mp4,video/webm,.mp3,.m4a,.aac,.mp4,.ogg,.oga,.opus,.wav,.flac,.webm";
-  const AUDIO_EXT = /\.(mp3|m4a|aac|mp4|ogg|oga|opus|wav|flac|webm)$/i;
+  const AUDIO_TYPES = "audio/*,video/mp4,video/webm,video/quicktime,.mp3,.m4a,.aac,.mp4,.m4v,.mov,.ogg,.oga,.opus,.wav,.flac,.webm";
+  const AUDIO_EXT = /\.(mp3|m4a|aac|mp4|m4v|mov|ogg|oga|opus|wav|flac|webm)$/i;
   const MIME_BY_EXT = {
     mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", mp4: "video/mp4",
+    m4v: "video/mp4", mov: "video/quicktime",
     ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wav: "audio/wav",
     flac: "audio/flac", webm: "video/webm",
   };
@@ -73,11 +74,55 @@
     const own = mine.get(fid);
     let base = own && own.name ? own.name : [t && t.artists, t && t.name].filter(Boolean).join(" - ") || "moggtify-file";
     base = base.replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().replace(/\.+$/, "") || "moggtify-file";
-    if (!/\.(mp3|m4a|aac|mp4|mov|ogg|oga|opus|wav|flac|webm)$/i.test(base)) {
+    if (!/\.(mp3|m4a|aac|mp4|m4v|mov|ogg|oga|opus|wav|flac|webm)$/i.test(base)) {
       const ext = extOf((blob && blob.type) || "");
       base += "." + (ext || "mp3");
     }
     return base;
+  }
+  // Reads duration (ms) and video codec hint from an ISO BMFF (MP4 / M4V / MOV) moov/mvhd box.
+  async function mp4Info(file) {
+    const read = async (at, n) => new Uint8Array(await file.slice(at, Math.min(file.size, at + n)).arrayBuffer());
+    const fourcc = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+    const hasTag = (b, tag) => {
+      const t0 = tag.charCodeAt(0), t1 = tag.charCodeAt(1), t2 = tag.charCodeAt(2), t3 = tag.charCodeAt(3);
+      for (let i = 0; i + 4 <= b.length; i++) if (b[i] === t0 && b[i + 1] === t1 && b[i + 2] === t2 && b[i + 3] === t3) return true;
+      return false;
+    };
+    try {
+      let at = 0;
+      for (let guard = 0; guard < 128 && at + 8 <= file.size; guard++) {
+        const h = await read(at, 16), v = new DataView(h.buffer, h.byteOffset, h.byteLength);
+        let box = v.getUint32(0), head = 8;
+        const type = fourcc(h, 4);
+        if (box === 1 && h.length >= 16) { box = Number(v.getBigUint64(8)); head = 16; }
+        else if (box === 0) box = file.size - at;
+        if (box < head) break;
+        if (type === "moov") {
+          const moov = await read(at + head, Math.min(box - head, 4 * 1024 * 1024));
+          const codec = hasTag(moov, "hvc1") || hasTag(moov, "hev1") ? "HEVC" : hasTag(moov, "avc1") || hasTag(moov, "avc3") ? "H.264" : hasTag(moov, "av01") ? "AV1" : hasTag(moov, "vp09") ? "VP9" : "";
+          let p = 0;
+          while (p + 8 <= moov.length) {
+            const mv = new DataView(moov.buffer, moov.byteOffset + p, moov.length - p);
+            let sz = mv.getUint32(0), hd = 8;
+            const tp = fourcc(moov, p + 4);
+            if (sz === 1 && p + 16 <= moov.length) { sz = Number(mv.getBigUint64(8)); hd = 16; }
+            else if (sz === 0) sz = moov.length - p;
+            if (sz < hd) break;
+            if (tp === "mvhd" && p + hd + 20 <= moov.length) {
+              const ver = mv.getUint8(hd);
+              const scale = ver === 1 && p + hd + 32 <= moov.length ? mv.getUint32(hd + 20) : mv.getUint32(hd + 12);
+              const dur = ver === 1 && p + hd + 32 <= moov.length ? Number(mv.getBigUint64(hd + 24)) : mv.getUint32(hd + 16);
+              return { ms: scale ? Math.round((dur / scale) * 1000) : 0, codec };
+            }
+            p += sz;
+          }
+          return { ms: 0, codec };
+        }
+        at += box;
+      }
+    } catch (_) {}
+    return { ms: 0, codec: "" };
   }
   function saveBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -1380,28 +1425,44 @@
     if (!steering()) return;
     if (!T.files) { toast("This lobby can't play files yet"); return; }
     const files = Array.from(list || []).filter((f) => f && (/^(audio|video)\//i.test(f.type || "") || AUDIO_EXT.test(f.name || "")));
-    if (!files.length) { toast("That's not an audio or video file. MP3, M4A, OGG, WAV, FLAC, WebM and MP4 work.", 3500); return; }
+    if (!files.length) { toast("That's not an audio or video file. MP3, M4A, OGG, WAV, FLAC, WebM, MP4 and MOV work.", 3500); return; }
     if (files.length > 1) toast("Adding " + Math.min(files.length, 20) + " files …", 1500);
     const tracks = [];
+    let unplayableNote = "";
     for (const f of files.slice(0, 20)) {
       if (tooBig(f)) { toast("“" + f.name + "” is too big: " + tooBig(f), 3500); continue; }
-      const url = URL.createObjectURL(f);
-      const info = await probe(url), ms = info.ms;
-      if (!(ms >= 1000)) { URL.revokeObjectURL(url); toast("“" + f.name + "” can't be played here", 3500); continue; }
       const mime = mimeOf(f.name, f.type);
+      const isVid = /^video\//i.test(mime) || /\.(mp4|m4v|mov|webm)$/i.test(f.name || "");
+      const url = URL.createObjectURL(f);
+      const info = await probe(url);
+      let ms = info.ms, cantPlay = false, codec = "";
+      if (!(ms >= 1000)) {
+        if (isVid) {
+          const meta = /\.(mp4|m4v|mov)$/i.test(f.name || "") || /mp4|quicktime/i.test(mime) ? await mp4Info(f) : { ms: 0, codec: "" };
+          ms = meta.ms >= 1000 ? meta.ms : 15000;
+          codec = meta.codec;
+          cantPlay = true;
+          unplayableNote = "Added “" + f.name + "”" + (codec ? " (" + codec + ")" : "") + " — Spotify Desktop can't play this codec directly, so others can download it or watch in Moggtify Web.";
+        } else {
+          URL.revokeObjectURL(url);
+          toast("“" + f.name + "” can't be played here", 3500);
+          continue;
+        }
+      }
       const tags = await M.readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
-      const fallback = info.video || /^video\//i.test(mime) ? "Video file" : "Audio file";
+      const fallback = info.video || isVid ? "Video file" : "Audio file";
       const t = own({ name: tags.title || named.title || fallback, artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: mime, file: f });
       const fid = fidOf(t);
       have.set(fid, url);
       blobs.set(fid, f);
-      if (info.video || /^video\//i.test(mime)) videos.add(fid);
+      if (info.video || isVid) videos.add(fid);
+      if (cantPlay) missing.set(fid, { why: "broken", codec, at: Date.now() });
       if (tags.cover) addCover(fid, tags.cover);
-      else if (info.video || /^video\//i.test(mime)) captureVideoCover(fid, url);
+      else if ((info.video || isVid) && !cantPlay) captureVideoCover(fid, url);
       tracks.push(t);
     }
     if (!tracks.length || !steering()) return;
-    sendAdd(tracks, null, tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files");
+    sendAdd(tracks, null, unplayableNote || (tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files"));
   }
 
   let picker = null;
@@ -1820,7 +1881,8 @@
       warn("can't play the file", audio.error && audio.error.code);
       missing.set(fid, { why: "broken", at: Date.now() }); // this Spotify can't play that kind of file
       dropAudio();
-      if (mine.has(fid)) dropMine(fid, "can't be played here"); // only found out now for one from Local Files
+      // Keep shared videos in the lobby so listeners can still download them or watch in a browser.
+      if (mine.has(fid) && !videos.has(fid)) dropMine(fid, "can't be played here");
       if (steering()) sync();
     });
     return audio;
@@ -2240,18 +2302,26 @@
         if (d && rect.width) control.seek(Math.round(Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * d));
       },
     }, el("i"));
-    const stage = video && have.has(fid) ? (() => {
+    const miss = file ? missing.get(fid) : null;
+    const brokenVideo = video && miss && miss.why === "broken";
+    const stage = video && have.has(fid) ? (brokenVideo ? el("div", { class: "mogg-tg-video-wrap mogg-tg-video-fallback" },
+      el("span", { class: "i", html: IC.video }),
+      el("p", null, "Spotify Desktop can't decode this video" + (miss.codec ? " (" + miss.codec + ")" : "") + " directly."),
+      el("button", { type: "button", class: "mogg-btn mogg-cfg-main", onclick: () => downloadFile(t) }, el("span", { class: "i", html: IC.download }), "Download video"))
+    : (() => {
       const slot = el("div", { class: "mogg-tg-video-wrap" });
       const v = player();
+      const wasPlaying = !v.paused;
       if (v.dataset.fid !== fid) { v.dataset.fid = fid; v.src = have.get(fid); v.playbackRate = 1; }
       v.onclick = () => { if (blocked) unblock(); else if (can) (stopped(r) ? control.resume() : control.pause()); };
       slot.appendChild(v);
+      if (wasPlaying && v.paused) v.play().catch(() => {});
       slot.appendChild(el("button", {
         type: "button", class: "mogg-tg-video-fs", "aria-label": "Fullscreen", title: "Fullscreen", html: IC.fullscreen,
         onclick: (e) => { e.stopPropagation(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); },
       }));
       return slot;
-    })() : null;
+    })()) : null;
     const dlLabel = wantSave.has(fid) && loading.has(fid)
       ? "Downloading …" + (loading.get(fid).bytes && (loading.get(fid).size || t.size) ? " " + Math.min(99, Math.floor((loading.get(fid).bytes / (loading.get(fid).size || t.size)) * 100)) + "%" : "")
       : "Download file";
@@ -2335,7 +2405,7 @@
       el("div", { class: "mogg-tg-sec-h" },
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
         el("div", { class: "mogg-tg-sec-acts" },
-          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video (MP4) file from your PC for everyone. It goes to the others through the lobby server and isn't stored anywhere. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
+          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video (MP4, MOV, WebM) file from your PC for everyone. Unsupported codecs in Spotify Desktop can still be downloaded by everyone. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
           host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
@@ -2496,6 +2566,12 @@
 .mogg-tg-now.has-video{flex-direction:column;align-items:stretch;gap:14px}
 .mogg-tg-now-main{display:flex;gap:18px;align-items:center;min-width:0;flex:1}
 .mogg-tg-video-wrap{position:relative;width:100%;max-height:380px;border-radius:10px;overflow:hidden;background:#000;display:grid;place-items:center}
+.mogg-tg-video-fallback{min-height:150px;padding:24px 20px;gap:10px;text-align:center;color:var(--mh-sub);background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(0,0,0,.35));box-shadow:inset 0 0 0 1px var(--mh-line)}
+.mogg-tg-video-fallback>.i{display:grid;color:var(--mh-accent)}
+.mogg-tg-video-fallback>.i svg{width:30px;height:30px}
+.mogg-tg-video-fallback p{margin:0;font-size:13px;max-width:440px;line-height:1.45}
+.mogg-tg-video-fallback .mogg-btn{display:inline-flex;align-items:center;gap:7px;height:36px}
+.mogg-tg-video-fallback .mogg-btn .i,.mogg-tg-video-fallback .mogg-btn .i svg{width:15px;height:15px;display:grid}
 .mogg-tg-video{display:block;width:100%;max-height:380px;object-fit:contain;background:#000;cursor:pointer}
 .mogg-tg-video-fs{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;right:10px;bottom:10px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);transition:background-color .15s ease,transform .1s ease}
 .mogg-tg-video-fs:hover{background:rgba(0,0,0,.8);transform:scale(1.06)}
