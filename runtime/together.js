@@ -46,8 +46,46 @@
   const RATE = 10 * 1024 * 1024;     // bytes a second you send at most: the lobby server refuses more than 12 MB
   const BURST = 20 * 1024 * 1024;    // …after a first burst this big (the server allows 24 MB)
   const ACK_EVERY = 4;               // a download confirms every few pieces
-  const AUDIO_TYPES = "audio/*,.mp3,.m4a,.aac,.ogg,.oga,.opus,.wav,.flac,.webm";
+  const AUDIO_TYPES = "audio/*,video/mp4,video/webm,.mp3,.m4a,.aac,.mp4,.ogg,.oga,.opus,.wav,.flac,.webm";
   const AUDIO_EXT = /\.(mp3|m4a|aac|mp4|ogg|oga|opus|wav|flac|webm)$/i;
+  const MIME_BY_EXT = {
+    mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", mp4: "video/mp4",
+    ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wav: "audio/wav",
+    flac: "audio/flac", webm: "video/webm",
+  };
+  const EXT_BY_MIME = {
+    "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a",
+    "audio/aac": "aac", "audio/ogg": "ogg", "audio/opus": "opus", "audio/wav": "wav",
+    "audio/x-wav": "wav", "audio/flac": "flac", "audio/webm": "webm",
+    "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+  };
+  function mimeOf(name, type) {
+    if (type) return type;
+    const m = /\.([a-z0-9]+)$/i.exec(name || "");
+    return (m && MIME_BY_EXT[m[1].toLowerCase()]) || "";
+  }
+  function extOf(type) {
+    const clean = String(type || "").split(";")[0].trim().toLowerCase();
+    return EXT_BY_MIME[clean] || "";
+  }
+  function safeFileName(t, blob) {
+    const fid = fidOf(t);
+    const own = mine.get(fid);
+    let base = own && own.name ? own.name : [t && t.artists, t && t.name].filter(Boolean).join(" - ") || "moggtify-file";
+    base = base.replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().replace(/\.+$/, "") || "moggtify-file";
+    if (!/\.(mp3|m4a|aac|mp4|mov|ogg|oga|opus|wav|flac|webm)$/i.test(base)) {
+      const ext = extOf((blob && blob.type) || "");
+      base += "." + (ext || "mp3");
+    }
+    return base;
+  }
+  function saveBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: filename, style: { display: "none" } });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+  }
 
   /* ------------------------------------------------------------------ */
   /* Small helpers                                                       */
@@ -622,7 +660,7 @@
     dropAudio();
     hideFile();
     for (const fid of Array.from(have.keys())) forget(fid);
-    mine.clear(); missing.clear();
+    mine.clear(); missing.clear(); blobs.clear(); videos.clear(); wantSave.clear();
     recent.length = 0; T.files = false; T.autoplay = false; asked = 0; readyFor = null; blocked = false;
     if (reason !== "expired_offline") { writeJSON(LOBBY_KEY, null); writeJSON(FILES_KEY, null); }
     if (wasIn && (reason === "left" || reason === "kicked")) hush(song, starting);
@@ -1157,9 +1195,12 @@
   // { uri, path } instead of the file, which is only read while it's needed.
   const mine = new Map();
   const have = new Map();    // fid -> object URL: ready to play here
+  const blobs = new Map();   // fid -> Blob: kept so anyone can download the file
+  const videos = new Set();  // fids that carry a video track (e.g. MP4)
   const covers = new Map();  // fid -> object URL: the cover in the file, if it has one
   const loading = new Map(); // fid -> a download: { by, size, of, type, parts, got, bytes, at, acked, asked, drawn }
   const missing = new Map(); // fid -> { why: "gone" | "away", at }: couldn't be had
+  const wantSave = new Set();// fids a listener clicked Download on while still loading
   const sends = [];          // { fid, file, of, next, to: Map(member -> { acked, at }) }
   const asks = new Map();    // fid -> { to: Set, timer }: asks a moment apart get the same pieces
   const recent = [];         // files that were on lately (for "previous")
@@ -1202,8 +1243,59 @@
   // The file is here: ready to play, and its cover follows. Everyone finds it
   // in their own copy of the file.
   function take(fid, blob) {
-    have.set(fid, URL.createObjectURL(blob));
-    M.readTags(blob).then((t) => addCover(fid, t.cover));
+    const url = URL.createObjectURL(blob);
+    have.set(fid, url);
+    blobs.set(fid, blob);
+    if (/^video\//i.test(blob.type || "")) videos.add(fid);
+    M.readTags(blob).then((t) => {
+      if (t && t.cover) addCover(fid, t.cover);
+      else if (videos.has(fid)) captureVideoCover(fid, url);
+    });
+    if (wantSave.delete(fid)) {
+      const r = T.room, item = r && [r.now, ...comingUp(r)].find((x) => fidOf(x) === fid);
+      saveBlob(blob, safeFileName(item || { uri: "moggtify:file:" + fid, name: "file" }, blob));
+      toast("Saved “" + ((item && item.name) || "file") + "”");
+    }
+  }
+  function captureVideoCover(fid, url) {
+    if (!have.has(fid) || covers.has(fid)) return;
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      v.removeAttribute("src");
+      try { v.load(); } catch (_) {}
+    };
+    const timer = setTimeout(cleanup, 6000);
+    v.addEventListener("loadeddata", () => {
+      if (v.videoWidth > 0) {
+        videos.add(fid);
+        try { v.currentTime = Math.min(0.5, (v.duration || 0) / 4); } catch (_) {}
+      } else cleanup();
+    }, { once: true });
+    v.addEventListener("seeked", () => {
+      try {
+        if (v.videoWidth > 0 && have.has(fid) && !covers.has(fid)) {
+          const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+          const c = new OffscreenCanvas(Math.max(1, Math.round(v.videoWidth * k)), Math.max(1, Math.round(v.videoHeight * k)));
+          c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+          c.convertToBlob({ type: "image/webp", quality: 0.84 }).then((pic) => {
+            if (!pic || !have.has(fid) || covers.has(fid)) return;
+            covers.set(fid, URL.createObjectURL(pic));
+            if (steering() && fidOf(T.room.now) === fid) sync();
+            emit();
+          }).catch(() => {});
+        }
+      } catch (_) {}
+      cleanup();
+    }, { once: true });
+    v.addEventListener("error", cleanup, { once: true });
+    v.src = url;
   }
   async function addCover(fid, raw) {
     try {
@@ -1228,25 +1320,58 @@
   }
   function forget(fid) {
     for (const m of [have, covers]) { if (m.has(fid)) URL.revokeObjectURL(m.get(fid)); m.delete(fid); }
+    blobs.delete(fid);
+    videos.delete(fid);
+    wantSave.delete(fid);
+  }
+  const isVideoFid = (fid) => videos.has(fid);
+  async function downloadFile(t) {
+    if (!isFile(t)) return;
+    const fid = fidOf(t);
+    if (mine.has(fid)) {
+      try {
+        const b = await fileOf(fid);
+        saveBlob(b, safeFileName(t, b));
+        toast("Saved “" + t.name + "”");
+      } catch (e) { warn("download", e); toast("“" + t.name + "” couldn't be read", 3500); }
+      return;
+    }
+    if (blobs.has(fid)) {
+      saveBlob(blobs.get(fid), safeFileName(t, blobs.get(fid)));
+      toast("Saved “" + t.name + "”");
+      return;
+    }
+    if (wantSave.has(fid)) { toast("Already downloading “" + t.name + "” …", 2000); return; }
+    const r = T.room, owner = r && r.members.find((x) => x.id === t.by);
+    if (!owner || !owner.online) { toast("The listener who added “" + t.name + "” is away or left the lobby.", 3500); return; }
+    wantSave.add(fid);
+    if (!loading.has(fid)) {
+      missing.delete(fid);
+      loading.set(fid, { by: t.by, size: Number(t.size) || 0, of: 0, type: "", parts: [], got: 0, bytes: 0, at: Date.now(), acked: Date.now(), asked: Date.now(), drawn: 0 });
+      send({ type: "get", fid });
+    }
+    toast("Downloading “" + t.name + "” …", 2500);
+    emit();
   }
 
-  // Can Spotify play it here, and how long is it (ms, 0 if not)?
+  // Can Spotify play it here, how long is it (ms, 0 if not), and does it have video?
   function probe(url) {
     return new Promise((resolve) => {
-      const a = new Audio();
+      const a = document.createElement("video");
       let over = false;
-      const finish = (ms) => {
+      const finish = (info) => {
         if (over) return;
         over = true;
         clearTimeout(timer);
         a.removeAttribute("src");
         try { a.load(); } catch (_) {}
-        resolve(ms);
+        resolve(info);
       };
-      const timer = setTimeout(() => finish(0), 10000);
+      const timer = setTimeout(() => finish({ ms: 0, video: false }), 10000);
       a.preload = "metadata";
-      a.onloadedmetadata = () => finish(Number.isFinite(a.duration) ? a.duration * 1000 : 0);
-      a.onerror = () => finish(0);
+      a.muted = true;
+      a.onloadedmetadata = () => finish({ ms: Number.isFinite(a.duration) ? a.duration * 1000 : 0, video: a.videoWidth > 0 && a.videoHeight > 0 });
+      a.onerror = () => finish({ ms: 0, video: false });
       a.src = url;
     });
   }
@@ -1254,19 +1379,25 @@
   async function addFiles(list) {
     if (!steering()) return;
     if (!T.files) { toast("This lobby can't play files yet"); return; }
-    const files = Array.from(list || []).filter((f) => f && (/^audio\//i.test(f.type || "") || AUDIO_EXT.test(f.name || "")));
-    if (!files.length) { toast("That's not an audio file. MP3, M4A, OGG, WAV and FLAC work.", 3500); return; }
+    const files = Array.from(list || []).filter((f) => f && (/^(audio|video)\//i.test(f.type || "") || AUDIO_EXT.test(f.name || "")));
+    if (!files.length) { toast("That's not an audio or video file. MP3, M4A, OGG, WAV, FLAC, WebM and MP4 work.", 3500); return; }
     if (files.length > 1) toast("Adding " + Math.min(files.length, 20) + " files …", 1500);
     const tracks = [];
     for (const f of files.slice(0, 20)) {
       if (tooBig(f)) { toast("“" + f.name + "” is too big: " + tooBig(f), 3500); continue; }
       const url = URL.createObjectURL(f);
-      const ms = await probe(url);
+      const info = await probe(url), ms = info.ms;
       if (!(ms >= 1000)) { URL.revokeObjectURL(url); toast("“" + f.name + "” can't be played here", 3500); continue; }
+      const mime = mimeOf(f.name, f.type);
       const tags = await M.readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
-      const t = own({ name: tags.title || named.title || "Audio file", artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: f.type, file: f });
-      have.set(fidOf(t), url);
-      addCover(fidOf(t), tags.cover);
+      const fallback = info.video || /^video\//i.test(mime) ? "Video file" : "Audio file";
+      const t = own({ name: tags.title || named.title || fallback, artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: mime, file: f });
+      const fid = fidOf(t);
+      have.set(fid, url);
+      blobs.set(fid, f);
+      if (info.video || /^video\//i.test(mime)) videos.add(fid);
+      if (tags.cover) addCover(fid, tags.cover);
+      else if (info.video || /^video\//i.test(mime)) captureVideoCover(fid, url);
       tracks.push(t);
     }
     if (!tracks.length || !steering()) return;
@@ -1577,7 +1708,7 @@
           let body;
           try { body = new Uint8Array(await s.file.slice(at, Math.min(s.file.size, at + PIECE)).arrayBuffer()); } catch (e) { sends.splice(sends.indexOf(s), 1); unreadable(s.fid, s.to.keys(), e); continue; }
           if (ws !== sock || !s.to.size || !sends.includes(s)) continue;
-          sock.send(makePiece({ fid: s.fid, to: Array.from(s.to.keys()), seq: s.next, of: s.of, size: s.file.size, type: s.file.type || "" }, body));
+          sock.send(makePiece({ fid: s.fid, to: Array.from(s.to.keys()), seq: s.next, of: s.of, size: s.file.size, type: mimeOf((mine.get(s.fid) || {}).name, s.file.type || "") }, body));
           tokens -= body.length;
           s.next++;
           more = true;
@@ -1622,7 +1753,7 @@
       if (d.got && now - d.at > 2000 && now - d.acked > 2000) { d.acked = now; send({ type: "got", fid, seq: d.got - 1 }); } // in case a confirmation got lost
       if (now - d.at > 4000 && now - d.asked > 4000) { d.asked = now; send({ type: "get", fid, at: d.got }); } // …or the request, or a piece: ask again from there
     }
-    const keep = new Set(files.map(fidOf).concat(recent));
+    const keep = new Set(files.map(fidOf).concat(recent, Array.from(wantSave)));
     for (const fid of Array.from(have.keys())) {
       const m = mine.get(fid);
       if (m ? !m.uri || next.has(fid) : keep.has(fid)) continue;
@@ -1657,6 +1788,10 @@
   function onNoFile(m) {
     const fid = String(m.fid || "");
     loading.delete(fid);
+    if (wantSave.delete(fid)) {
+      const r = T.room, item = r && [r.now, ...comingUp(r)].find((x) => fidOf(x) === fid);
+      toast("“" + ((item && item.name) || "This file") + "” isn't available anymore.", 3500);
+    }
     missing.set(fid, { why: m.away ? "away" : "gone", at: Date.now() });
     if (T.room && fidOf(T.room.now) === fid) sync();
     emit();
@@ -1666,8 +1801,18 @@
 
   function player() {
     if (audio) return audio;
-    audio = new Audio();
+    audio = document.createElement("video");
+    audio.className = "mogg-tg-video";
+    audio.playsInline = true;
     audio.preload = "auto";
+    audio.addEventListener("loadedmetadata", () => {
+      const fid = audio.dataset.fid;
+      if (fid && audio.videoWidth > 0 && !videos.has(fid)) {
+        videos.add(fid);
+        if (have.has(fid) && !covers.has(fid)) captureVideoCover(fid, have.get(fid));
+        emit();
+      }
+    });
     audio.addEventListener("canplay", () => { if (steering()) sync(); });
     audio.addEventListener("error", () => {
       const fid = audio.dataset.fid;
@@ -1688,6 +1833,7 @@
   function dropAudio() {
     stopFile();
     if (!audio) return;
+    audio.remove();
     audio.removeAttribute("src");
     delete audio.dataset.fid;
     try { audio.load(); } catch (_) {}
@@ -1943,6 +2089,9 @@
     list: SVG('<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5"/><path d="M17.5 19V9.5l3-1"/><circle cx="15.5" cy="19" r="2"/>'),
     chev: SVG('<path d="M9 6l6 6-6 6"/>'),
     file: SVG('<path d="M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8.5z"/><path d="M13.5 3.5v5h5"/><path d="M11.2 17.2v-5.4l3.3-.9"/><circle cx="9.7" cy="17.2" r="1.6"/>'),
+    video: SVG('<rect x="3" y="5.5" width="13.5" height="13" rx="2"/><path d="M16.5 10l4.5-2.8v9.6L16.5 14"/>'),
+    download: SVG('<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-2"/>'),
+    fullscreen: SVG('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
     plus: SVG('<path d="M12 5.5v13M5.5 12h13"/>'),
     x: M.icons.close,
     copy: M.icons.copy,
@@ -2081,7 +2230,7 @@
     const by = who(r, t.by);
     const grp = t.g != null && r.groups ? r.groups[t.g] : null;
     const paused = stopped(r);
-    const file = isFile(t);
+    const file = isFile(t), fid = fidOf(t), video = file && isVideoFid(fid);
     const bar = el("div", {
       class: "mogg-tg-bar", role: "slider", "aria-label": "Song position", "aria-valuemin": "0", "aria-valuemax": String(Math.round((t.duration || 0) / 1000)),
       "aria-disabled": can ? null : "true",
@@ -2091,28 +2240,47 @@
         if (d && rect.width) control.seek(Math.round(Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * d));
       },
     }, el("i"));
-    return el("section", { class: "mogg-tg-now" },
-      cover(t.image || covers.get(fidOf(t)), "mogg-tg-cover", file ? IC.file : null),
-      el("div", { class: "mogg-tg-now-txt" },
-        el("b", { title: t.name }, t.name),
-        el("p", null, t.artists || (file ? "Audio file" : "")),
-        el("div", { class: "mogg-tg-prog" }, el("span", { class: "mogg-tg-t0" }, fmtTime(expected(r))), bar, el("span", { class: "mogg-tg-t1" }, t.duration ? fmtTime(t.duration) : "")),
-        el("div", { class: "mogg-tg-ctl" },
-          iconBtn(IC.prev, "Previous", control.prev, { disabled: !can }),
-          iconBtn(paused ? IC.play : IC.pause, paused ? "Play" : "Pause", paused ? control.resume : control.pause, { class: "mogg-tg-ic main" }),
-          iconBtn(IC.next, "Next", control.next, { disabled: !can }),
-          el("span", { class: "mogg-tg-sync" }),
-          t.auto ? el("span", { class: "mogg-tg-by", title: "Nobody picked anything more, so similar songs keep the music going." }, "Autoplay")
-            : file ? el("span", { class: "mogg-tg-by" }, t.by === T.you ? "Your file" : by ? "A file from " + by : "A file")
-            : grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
-            : by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null)));
+    const stage = video && have.has(fid) ? (() => {
+      const slot = el("div", { class: "mogg-tg-video-wrap" });
+      const v = player();
+      if (v.dataset.fid !== fid) { v.dataset.fid = fid; v.src = have.get(fid); v.playbackRate = 1; }
+      v.onclick = () => { if (blocked) unblock(); else if (can) (stopped(r) ? control.resume() : control.pause()); };
+      slot.appendChild(v);
+      slot.appendChild(el("button", {
+        type: "button", class: "mogg-tg-video-fs", "aria-label": "Fullscreen", title: "Fullscreen", html: IC.fullscreen,
+        onclick: (e) => { e.stopPropagation(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); },
+      }));
+      return slot;
+    })() : null;
+    const dlLabel = wantSave.has(fid) && loading.has(fid)
+      ? "Downloading …" + (loading.get(fid).bytes && (loading.get(fid).size || t.size) ? " " + Math.min(99, Math.floor((loading.get(fid).bytes / (loading.get(fid).size || t.size)) * 100)) + "%" : "")
+      : "Download file";
+    return el("section", { class: "mogg-tg-now" + (stage ? " has-video" : "") },
+      stage,
+      el("div", { class: "mogg-tg-now-main" },
+        cover(t.image || covers.get(fid), "mogg-tg-cover", file ? (video ? IC.video : IC.file) : null),
+        el("div", { class: "mogg-tg-now-txt" },
+          el("b", { title: t.name }, t.name),
+          el("p", null, t.artists || (file ? (video ? "Video file" : "Audio file") : "")),
+          el("div", { class: "mogg-tg-prog" }, el("span", { class: "mogg-tg-t0" }, fmtTime(expected(r))), bar, el("span", { class: "mogg-tg-t1" }, t.duration ? fmtTime(t.duration) : "")),
+          el("div", { class: "mogg-tg-ctl" },
+            iconBtn(IC.prev, "Previous", control.prev, { disabled: !can }),
+            iconBtn(paused ? IC.play : IC.pause, paused ? "Play" : "Pause", paused ? control.resume : control.pause, { class: "mogg-tg-ic main" }),
+            iconBtn(IC.next, "Next", control.next, { disabled: !can }),
+            file ? iconBtn(IC.download, dlLabel, () => downloadFile(t)) : null,
+            el("span", { class: "mogg-tg-sync" }),
+            t.auto ? el("span", { class: "mogg-tg-by", title: "Nobody picked anything more, so similar songs keep the music going." }, "Autoplay")
+              : file ? el("span", { class: "mogg-tg-by" }, t.by === T.you ? (video ? "Your video" : "Your file") : by ? (video ? "A video from " : "A file from ") + by : (video ? "A video" : "A file"))
+              : grp ? el("span", { class: "mogg-tg-by", title: grp.name }, "From " + grp.name + (by ? " · " + by : ""))
+              : by ? el("span", { class: "mogg-tg-by" }, "Added by " + by) : null))));
   }
 
   function trackRow(r, t, i, acts) {
+    const file = isFile(t), fid = fidOf(t), video = file && isVideoFid(fid);
     return el("li", { class: "mogg-tg-row" },
       el("span", { class: "mogg-tg-n" }, String(i + 1)),
-      cover(t.image || covers.get(fidOf(t)), "mogg-tg-thumb", isFile(t) ? IC.file : null),
-      el("div", { class: "mogg-tg-row-txt" }, el("b", { title: t.name }, t.name), el("span", null, t.artists || (isFile(t) ? "Audio file" : ""))),
+      cover(t.image || covers.get(fid), "mogg-tg-thumb", file ? (video ? IC.video : IC.file) : null),
+      el("div", { class: "mogg-tg-row-txt" }, el("b", { title: t.name }, t.name), el("span", null, t.artists || (file ? (video ? "Video file" : "Audio file") : ""))),
       el("span", { class: "mogg-tg-who" }, who(r, t.by)),
       acts ? el("div", { class: "mogg-tg-acts" }, acts) : el("span"));
   }
@@ -2143,10 +2311,15 @@
 
   function queueView(r) {
     const can = canControl(), host = isHost();
-    const acts = (t) => [
-      can ? iconBtn(IC.play, "Play now", () => command({ type: "play", qid: t.qid })) : null,
-      can || t.by === T.you ? iconBtn(IC.x, "Remove", () => command({ type: "remove", qid: t.qid })) : null,
-    ];
+    const acts = (t) => {
+      const fid = fidOf(t);
+      const dl = isFile(t) ? iconBtn(IC.download, wantSave.has(fid) ? "Downloading …" : "Download file", () => downloadFile(t)) : null;
+      return [
+        dl,
+        can ? iconBtn(IC.play, "Play now", () => command({ type: "play", qid: t.qid })) : null,
+        can || t.by === T.you ? iconBtn(IC.x, "Remove", () => command({ type: "remove", qid: t.qid })) : null,
+      ];
+    };
     // Songs of one playlist that sit next to each other in the queue become one row.
     const rows = [];
     for (let i = 0; i < r.queue.length;) {
@@ -2162,7 +2335,7 @@
       el("div", { class: "mogg-tg-sec-h" },
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
         el("div", { class: "mogg-tg-sec-acts" },
-          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio file from your PC for everyone. It goes to the others through the lobby server and isn't stored anywhere. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
+          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video (MP4) file from your PC for everyone. It goes to the others through the lobby server and isn't stored anywhere. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
           host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
@@ -2320,6 +2493,13 @@
 .mogg-tg-leave .i,.mogg-tg-leave .i svg{width:16px;height:16px;display:grid}
 
 .mogg-tg-now{display:flex;gap:18px;align-items:center;padding:16px;border-radius:14px;background:var(--mh-fill)}
+.mogg-tg-now.has-video{flex-direction:column;align-items:stretch;gap:14px}
+.mogg-tg-now-main{display:flex;gap:18px;align-items:center;min-width:0;flex:1}
+.mogg-tg-video-wrap{position:relative;width:100%;max-height:380px;border-radius:10px;overflow:hidden;background:#000;display:grid;place-items:center}
+.mogg-tg-video{display:block;width:100%;max-height:380px;object-fit:contain;background:#000;cursor:pointer}
+.mogg-tg-video-fs{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;right:10px;bottom:10px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);transition:background-color .15s ease,transform .1s ease}
+.mogg-tg-video-fs:hover{background:rgba(0,0,0,.8);transform:scale(1.06)}
+.mogg-tg-video-fs svg{width:17px;height:17px}
 .mogg-tg-cover{flex:none;width:96px;height:96px;border-radius:8px;object-fit:cover;background:var(--mh-fill2);box-shadow:0 8px 24px rgba(0,0,0,.35)}
 .mogg-tg-cover.none,.mogg-tg-thumb.none{display:grid;place-items:center;color:var(--mh-sub);box-shadow:none}
 .mogg-tg-cover.none svg{width:34px;height:34px}
@@ -2362,7 +2542,7 @@
 .mogg-tg-root.drop .mogg-tg{outline:2px dashed var(--mh-accent);outline-offset:8px;border-radius:14px}
 .mogg-tg-text.ask,.mogg-tg-text.ask:hover{padding:4px 10px;border-radius:99px;color:#fff;background:rgba(226,33,52,.85);text-decoration:none}
 .mogg-tg-list{list-style:none;margin:0;padding:0}
-.mogg-tg-row{display:grid;grid-template-columns:22px 40px minmax(0,1fr) auto 64px;align-items:center;gap:12px;padding:6px 8px;border-radius:8px}
+.mogg-tg-row{display:grid;grid-template-columns:22px 40px minmax(0,1fr) auto 94px;align-items:center;gap:12px;padding:6px 8px;border-radius:8px}
 .mogg-tg-row:hover{background:var(--mh-fill2)}
 .mogg-tg-n{font-size:12.5px;color:var(--mh-sub);text-align:right;font-variant-numeric:tabular-nums}
 .mogg-tg-thumb{width:40px;height:40px;border-radius:4px;object-fit:cover;background:var(--mh-fill2)}
@@ -2398,7 +2578,7 @@
 .mogg-tg-away{font-size:11.5px;color:var(--mh-sub)}
 .mogg-tg-set{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:13.5px;color:var(--mh-text)}
 .mogg-tg-hint{margin:10px 0 0;font-size:12.5px;color:var(--mh-sub)}
-@media (max-width:640px){.mogg-tg-who{display:none}.mogg-tg-row{grid-template-columns:22px 40px minmax(0,1fr) 64px}.mogg-tg-cover{width:72px;height:72px}}
+@media (max-width:640px){.mogg-tg-who{display:none}.mogg-tg-row{grid-template-columns:22px 40px minmax(0,1fr) 94px}.mogg-tg-cover{width:72px;height:72px}}
 `;
 
   /* ------------------------------------------------------------------ */

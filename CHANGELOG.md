@@ -2,6 +2,13 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.10.0
+
+- Listen together: anyone in the lobby can download shared files with the new **Download** button on *Now playing* and on every file row in *Up next* (even before it starts playing).
+- Listen together: MP4 (and WebM) video files can now be added to the queue and played in sync for everyone right inside the Together tab, with a preview thumbnail and fullscreen button.
+- New **Blade Aura Pro** brand logo, app icon and Spotify top-bar glyph.
+- Cleaned up the repository root by moving the Go source files into `src/`.
+
 ## 1.9.4
 
 - After a Spotify update, Moggtify no longer restarts Spotify while you're listening. It does that right when Spotify opens, or once nothing has played for a minute. And if setting up fails, Spotify isn't closed again every few minutes.
