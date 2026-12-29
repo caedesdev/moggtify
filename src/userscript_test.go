@@ -41,11 +41,21 @@ func TestUserscript(t *testing.T) {
 			t.Errorf("runtime: missing %q", want)
 		}
 	}
-	// Nothing desktop-only: no helper, no Spicetify extensions or apps.
-	for _, bad := range []string{`"bridge":{`, "__MOGG_VERSION__", `"extensions":[{`, `"apps":[{`} {
+	// Nothing desktop-only: no helper, no Spicetify extensions or apps, and no
+	// other speed (it needs the player inside the desktop app).
+	for _, bad := range []string{`"bridge":{`, "__MOGG_VERSION__", `"extensions":[{`, `"apps":[{`, `"id":"speed"`, `"speed":false`, "moggtify_speed"} {
 		if strings.Contains(code, bad) {
 			t.Errorf("runtime: has %q", bad)
 		}
+	}
+	desktop := string(buildExtras(defaultConfig()))
+	for _, want := range []string{`"id":"speed"`, `"speed":false`, "moggtify_speed", `"id":"wheelvolume"`} {
+		if !strings.Contains(desktop, want) {
+			t.Errorf("desktop: missing %q", want)
+		}
+	}
+	if !strings.Contains(code, `"id":"wheelvolume"`) {
+		t.Error("runtime: the other extras are gone")
 	}
 	if strings.Index(code, "window.Spicetify = S") > strings.Index(code, "window.__MOGG_CONFIG=") {
 		t.Error("the Spicetify stand-in must run before the runtime")

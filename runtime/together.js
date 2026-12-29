@@ -13,6 +13,9 @@
  * song plays it for everyone, "Add to queue" adds to the lobby's queue, and
  * pause, skip and seek go to everyone (if the host lets guests do that).
  * When nobody picked anything more, similar songs keep the music going.
+ *
+ * A lobby can play a song quiz, too: everyone hears the same seconds of a song
+ * and picks its title from four.
  */
 (function () {
   "use strict";
@@ -26,7 +29,8 @@
   const ID_KEY = "moggtify:together-id";          // who you are to the lobby server (random)
   const LOBBY_KEY = "moggtify:together";          // the lobby to go back to after a restart
   const FILES_KEY = "moggtify:together-files";    // your Local Files in that lobby: which file is where
-  const PROTOCOL = 3; // 2: plays files, 3: finds similar songs
+  const QUIZ_KEY = "moggtify:together-quiz";      // the list your last quiz was made from
+  const PROTOCOL = 4; // 2: plays files, 3: finds similar songs, 4: plays along in a quiz
   const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const TRACK = /^spotify:track:[A-Za-z0-9]{22}$/;
   const LOCAL = /^spotify:local:/; // a song in Spotify's Local Files: a file on this PC
@@ -38,6 +42,10 @@
   const REJOIN_MS = 6 * 3600 * 1000;
   const MAX_ADD = 150;
   const CONTEXT_MAX = 100;
+  const GUESS_MS = 20000;  // how long you may guess in a quiz, until the lobby server says it exactly
+  const QUIZ_MIN = 35000;  // ms a song needs for a round
+  const QUIZ_SONGS = 60;   // songs of your list it gets to choose from
+  const UNDO_MS = 7000;    // how long "Undo" is there (two of these are less than the lobby server's 15 seconds)
   const FILE = /^moggtify:file:([A-Za-z0-9]{12,32})$/;
   const FILE_MAX = 40 * 1024 * 1024; // the lobby server takes no bigger file
   const RAW_MAX = 100 * 1024 * 1024; // WAV and FLAC files may be bigger: they're packed for the trip
@@ -322,7 +330,7 @@
         const r = await P.PlaylistAPI.getContents(uri, { offset, limit });
         let name = "", image = "";
         try { const m = await P.PlaylistAPI.getMetadata(uri); name = m && m.name; image = pickImage(m && m.images); } catch (_) {}
-        return { name: name || "Playlist", image, tracks: rows(r && r.items) };
+        return { name: name || "Playlist", image, tracks: rows(r && r.items), total: (r && r.totalLength) || 0 };
       }
       case "album": {
         try {
@@ -338,7 +346,7 @@
       }
       case "liked": {
         const r = await P.LibraryAPI.getTracks({ offset, limit });
-        return { name: "Liked Songs", image: "", tracks: rows(r && r.items) };
+        return { name: "Liked Songs", image: "", tracks: rows(r && r.items), total: (r && r.totalLength) || 0 };
       }
       case "artist": {
         const a = ((await gql("queryArtistOverview", { uri, locale: "", includePrerelease: false })) || {}).artistUnion || {};
@@ -454,7 +462,10 @@
     files: false,   // the lobby server passes files on
     autoplay: false, // …and goes on with similar songs
     invites: false,  // …and has a page for invite links
+    quiz: false,     // …and plays song quizzes
+    undo: false,     // …and puts back what you just removed
   };
+  const diary = (text) => { if (M.report) M.report.note(text); }; // for "Report a problem"
   const views = new Set();
   function emit(kind = "state") {
     badge();
@@ -468,10 +479,20 @@
   const adds = []; // what to say when the lobby confirms an add, oldest first
   const openGroups = new Set(); // playlists in the queue you opened up
   const failed = new Set(), told = new Set();
+  const removing = new Map(); // what you clicked away -> its name, until the lobby confirms it
+  const removed = [];         // …and what can come back: { id, count, name, at }
+  let closeUndo = () => {};
+  let answered = null; // { quiz, round, i }: what you just picked in a quiz
+  let closed = 0;      // the quiz whose result you've put away
+  let quizzing = false; // the songs for a quiz are being read
 
   const isHost = () => !!T.room && T.room.host === T.you;
   const canControl = () => !!T.room && (isHost() || !!(T.room.settings && T.room.settings.guestsControl));
   const serverNow = () => Date.now() + offset;
+  // While a quiz is on, it says what plays. Until the reveal, which song that is
+  // stays a secret.
+  const quizOn = () => T.status === "live" && !!T.room && !!T.room.quiz && T.room.quiz.phase !== "done";
+  const guessing = () => quizOn() && T.room.quiz.phase !== "reveal";
   function expected(r) {
     if (!r || !r.now) return 0;
     const p = r.play.paused ? r.play.pos : r.play.pos + (serverNow() - r.play.at);
@@ -605,6 +626,7 @@
         toast(said + (d ? " · " + d + " didn't fit" : "") + (a.lost ? " · " + a.lost + " couldn't be read" : ""));
         break;
       }
+      case "removed": onRemoved(m); break;
       case "get": onGet(m); break;
       case "got": onGot(m); break;
       case "nofile": onNoFile(m); break;
@@ -617,6 +639,7 @@
   function onWelcome(m) {
     clearTimeout(connectTimer);
     const fresh = !welcomed;
+    diary(fresh ? "in a lobby" : "back in the lobby");
     welcomed = true; retries = 0;
     T.you = String(m.you || "");
     T.status = "live";
@@ -625,7 +648,10 @@
     T.files = can.includes("files");
     T.autoplay = can.includes("autoplay");
     T.invites = can.includes("invites");
+    T.quiz = can.includes("quiz");
+    T.undo = can.includes("undo");
     asked = 0;
+    if (answered && !((m.state && m.state.quiz && m.state.quiz.answered) || []).includes(T.you)) answered = null; // it never got there
     resetTransfers(); // what was on its way when the line dropped is lost: asked for again
     // Clock: a few quick pings now, then one every 15 seconds.
     samples = []; clockReady = false; lastPing = 0; lastPong = Date.now();
@@ -655,6 +681,8 @@
     s.queue = Array.isArray(s.queue) ? s.queue : [];
     s.auto = Array.isArray(s.auto) ? s.auto : [];
     s.groups = s.groups && typeof s.groups === "object" ? s.groups : {};
+    const q = s.quiz;
+    s.quiz = q && s.now && Array.isArray(q.answers) && Array.isArray(q.answered) && q.picks && q.scores ? q : null;
     for (const g of Array.from(openGroups)) if (!s.groups[g]) openGroups.delete(g);
     T.room = s;
     if (prev && isFile(prev.now) && (!s.now || s.now.qid !== prev.now.qid)) {
@@ -675,6 +703,7 @@
     for (const m of b.members) if (!before.has(m.id) && m.id !== T.you) toast(m.name + " joined the lobby");
     for (const m of a.members) if (!after.has(m.id) && m.id !== T.you) toast(m.name + " left the lobby");
     if (b.host === T.you && a.host !== T.you) toast("You're the host now");
+    announceQuiz(a, b);
     // Somebody paused it for everyone: say who, or it looks like a fault.
     const by = pausedBy(b);
     if (by && by !== T.you && !pausedBy(a)) toast((who(b, by) || "Someone") + " paused the music", 4000);
@@ -694,6 +723,8 @@
     no_tracks: "Couldn't add that: no songs found",
     slow_down: "Easy, slow down a little",
     bad_track: "That can't be played in a lobby",
+    quiz: "Not while the song quiz is on",
+    quiz_songs: "That list has too few songs for a quiz",
   };
   function onError(m) {
     const c = String(m.code || "");
@@ -704,7 +735,7 @@
     }
     if (["not_found", "kicked", "full", "bad_key"].includes(c)) { end(c); return; } // joining was refused
     if (m.for === "add") adds.shift();
-    toast(ERRORS[c] || "");
+    toast(m.for === "undo" && c === "gone" ? "That can't be undone any more" : ERRORS[c] || "");
   }
 
   const CLOSE = { 4000: "elsewhere", 4400: "bad_key", 4403: "kicked", 4404: "not_found", 4409: "full", 4410: "closed", 4503: "busy" };
@@ -715,7 +746,10 @@
     if (!welcomed && retries >= 2) { end(rejoining ? "expired_offline" : "offline"); return; }
     // Dropped: try again. The lobby keeps your spot for two minutes.
     clearInterval(pingTimer); clearInterval(loopTimer); clearTimeout(endTimer);
+    if (welcomed && T.status === "live") diary("the line to the lobby dropped");
     if (welcomed) T.status = "reconnecting";
+    // A short drop doesn't give a quiz's song away.
+    setTimeout(() => { if (T.status !== "live" && shown && shown.secret) hideFile(); }, 6000);
     emit();
     const delay = Math.min(15000, 1000 * Math.pow(2, retries++)) + Math.floor(Math.random() * 400);
     retryTimer = setTimeout(() => {
@@ -738,6 +772,7 @@
     if (reason === "not_found" && welcomed) reason = "closed";
     else if (reason === "not_found" && rejoining) reason = "expired"; // last time's lobby is gone
     const wasIn = welcomed;
+    if (wasIn) diary("out of the lobby (" + reason + ")");
     const song = T.room && T.room.now && !isFile(T.room.now) ? T.room.now.uri : "", starting = !!pending;
     clearInterval(pingTimer); clearInterval(loopTimer); clearTimeout(endTimer); clearTimeout(retryTimer); clearTimeout(connectTimer);
     const sock = ws;
@@ -754,7 +789,8 @@
     hideFile();
     for (const fid of Array.from(have.keys())) forget(fid);
     mine.clear(); missing.clear(); blobs.clear(); videos.clear(); wantSave.clear();
-    recent.length = 0; T.files = false; T.autoplay = false; T.invites = false; asked = 0; readyFor = null; blocked = false;
+    gains.clear(); measuring.clear(); removing.clear(); removed.length = 0; closeUndo(); answered = null; closed = 0;
+    recent.length = 0; T.files = false; T.autoplay = false; T.invites = false; T.quiz = false; T.undo = false; asked = 0; readyFor = null; blocked = false;
     if (reason !== "expired_offline") { writeJSON(LOBBY_KEY, null); writeJSON(FILES_KEY, null); }
     if (wasIn && (reason === "left" || reason === "kicked")) hush(song, starting);
     wasTogether = wasIn;
@@ -858,7 +894,7 @@
     const item = st.item || null;
     const paused = !!st.isPaused || !item;
     const base = Number(st.positionAsOfTimestamp) || 0;
-    const pos = paused ? base : base + Math.max(0, Date.now() - (Number(st.timestamp) || Date.now()));
+    const pos = paused ? base : base + Math.max(0, Date.now() - (Number(st.timestamp) || Date.now())) * (Number(st.speed) || 1);
     const d = (item && item.duration && (item.duration.milliseconds || item.duration.totalMilliseconds)) || Number(st.duration) || 0;
     return { item, uri: (item && item.uri) || "", paused, pos: Math.max(0, pos), duration: d, ad: isAd(item), buffering: !!st.isBuffering, shuffle: !!st.shuffle };
   }
@@ -866,7 +902,7 @@
   // While you're in a lobby, Spotify's own play, pause, skip, seek and "Add to
   // queue" (also dragging songs into the queue) go to the lobby. The originals
   // stay at hand for what we do ourselves.
-  const PATCH = ["play", "pause", "resume", "skipToNext", "skipToPrevious", "skipTo", "seekTo", "seekBy", "addToQueue", "insertIntoQueue"];
+  const PATCH = ["play", "pause", "resume", "skipToNext", "skipToPrevious", "skipTo", "seekTo", "seekBy", "addToQueue", "insertIntoQueue", "getQueue"];
   let patched = null;
   function engage() {
     const a = api();
@@ -904,6 +940,7 @@
 
   const steering = () => T.status === "live" && !!T.room;
   function route(n, args) {
+    if (n === "getQueue") return discreet(call(n));
     if (!steering()) return shown && !/queue/i.test(n) ? offline(n, args) : call(n, ...args);
     // Adding goes to the lobby even while an ad plays here.
     if (n === "addToQueue" || n === "insertIntoQueue") { addFromSpotify(args[0]).catch((e) => warn(n, e)); return done(); }
@@ -928,7 +965,7 @@
 
   // The line to the lobby is down for a moment, but its file goes on here.
   function offline(n, args) {
-    if (n === "play" || n === "skipTo") { stopFile(); hideFile(); return call(n, ...args); }
+    if (n === "play" || n === "skipTo" || shown.secret) { stopFile(); hideFile(); return call(n, ...args); }
     if (n === "pause" || n === "resume") {
       hold = n === "pause";
       showFile(enforceFile(T.room, local()));
@@ -936,9 +973,12 @@
     return done();
   }
 
+  // A quiz plays its own songs, one after the other.
+  function notNow() { if (shown) tellFile(); toast(ERRORS.quiz); return done(); }
+
   function onPause() {
     if (!T.room.now) return call("pause");
-    if (!canControl()) {
+    if (!canControl() || quizOn()) {
       // Guests can still take a break: just for them, the lobby goes on.
       hold = true;
       call("pause");
@@ -954,6 +994,7 @@
   function onResume() {
     const r = T.room;
     if (hold) { hold = false; lastSeek = 0; emit(); sync(true); return done(); }
+    if (quizOn()) { sync(true); return done(); }
     if (!r.now) {
       // Nothing on in the lobby: what you start becomes everyone's.
       const res = call("resume");
@@ -976,12 +1017,13 @@
     if (r.play.paused) { call("resume"); command({ type: "resume" }); } else sync(true);
     return done();
   }
-  function onNext() { if (!canControl()) return deny(); command({ type: "next" }); return done(); }
-  function onPrev() { if (!canControl()) return deny(); command({ type: "prev" }); return done(); }
+  function onNext() { if (!canControl()) return deny(); if (guessing()) return notNow(); command({ type: "next" }); return done(); }
+  function onPrev() { if (!canControl()) return deny(); if (quizOn()) return notNow(); command({ type: "prev" }); return done(); }
   function onSeek(ms) {
     if (!Number.isFinite(ms)) return done();
     const pos = Math.max(0, Math.round(ms));
     if (!T.room.now) return call("seekTo", pos);
+    if (quizOn()) return notNow();
     if (!canControl()) return deny();
     lastSeek = Date.now();
     call("seekTo", pos);
@@ -1041,17 +1083,18 @@
       // Something we can't read (radio, a podcast …): it starts here, and its
       // first song becomes everyone's.
       if (!canControl()) return deny();
+      if (quizOn()) return notNow();
       const a = adopt = { until: Date.now() + 12000, from: (local() || {}).uri || "" };
       const p = call("play", context, origins, options);
       if (p && typeof p.then === "function") p.then(null, () => { if (adopt === a) { adopt = null; sync(); } }); // it can't be played: back to the lobby's song
       return p;
     }
-    const can = canControl();
+    const quiz = quizOn(), can = canControl() && !quiz;
     const got = await share(can && r.context ? [r.track, ...r.context.tracks] : [r.track]);
     if (!steering()) return;
     const [track, ...rest] = got.tracks;
     if (!track) { explain(got); return; }
-    if (!can) { sendAdd([track], null, "Only the host picks what plays, so it's in the queue"); return; }
+    if (!can) { sendAdd([track], null, quiz ? "The quiz is on, so it's in the queue" : "Only the host picks what plays, so it's in the queue"); return; }
     const msg = { type: "play", track };
     if (r.fromList) { // null clears the old list
       const tracks = rest.filter(Boolean);
@@ -1111,7 +1154,7 @@
   // open says which list they are from.
   async function addFromSpotify(items) {
     const all = uriList(items).filter(isSong), uris = all.filter((u) => !standIn(u));
-    if (!uris.length) { toast(all.length ? "That file is already in the lobby" : "That can't be played in a lobby"); return; }
+    if (!uris.length) { toast(!all.length ? "That can't be played in a lobby" : guessing() ? ERRORS.quiz : "That file is already in the lobby"); return; }
     const menu = lastMenu && Date.now() - lastMenu.at < 120000 ? lastMenu : null;
     const src = menu && menu.uris.length === 1 && isList(menu.uris[0]) ? menu.uris[0] : "";
     if (src && uris.length > 1) {
@@ -1129,6 +1172,23 @@
       } catch (e) { warn("list", src, e); }
     }
     return addUris(uris);
+  }
+
+  // Clicked away by mistake? For a moment it can come back, to where it was.
+  // Several in a row come back together.
+  const removalKey = (m) => (m.qid != null ? "song " + m.qid : m.g != null ? "list " + m.g : "all");
+  function remove(what, name) {
+    if (command({ type: what.qid != null || what.g != null ? "remove" : "clear", ...what }) && T.undo) removing.set(removalKey(what), name);
+  }
+  function onRemoved(m) {
+    const key = removalKey(m), name = removing.get(key);
+    if (!removing.delete(key)) return; // nobody clicked: a file of yours that's gone
+    const now = Date.now();
+    removed.splice(0, removed.length, ...removed.filter((x) => now - x.at < UNDO_MS), { id: m.id, count: m.count || 1, name, at: now });
+    const songs = removed.reduce((n, x) => n + x.count, 0), one = removed.length === 1 && name;
+    closeUndo();
+    closeUndo = M.toast("Removed " + (one ? "“" + one + "”" + (songs > 1 ? " (" + songs + " songs)" : "") : songs + (songs === 1 ? " song" : " songs")), UNDO_MS,
+      { label: "Undo", run: () => { for (const x of removed.splice(0).reverse()) command({ type: "undo", id: x.id }); } }); // the last one first
   }
 
   // "Add to lobby" in Spotify's right-click menu, while you're in a lobby.
@@ -1169,14 +1229,15 @@
     if (!patched) engage();
     fileSync();
     const L = local();
-    const fileOn = isFile(T.room.now);
-    if (!fileOn) { stopFile(); hideFile(true); }
+    const fileOn = isFile(T.room.now), secret = guessing();
+    if (!fileOn) { stopFile(); if (!secret) hideFile(true); }
     if (L && L.ad) { stopFile(); hideFile(); setSync("ad"); return; } // ads play out, the file waits
     if (L && adopt) {
       if (Date.now() < adopt.until) { stopFile(); hideFile(); follow(L); setSync("loading"); return; }
       adopt = null;
     }
     if (fileOn) { showFile(enforceFile(T.room, L)); return; }
+    if (secret) showSecret(); // first, so the song's title never shows up
     if (L) setSync(enforce(T.room, L, force));
   }
 
@@ -1213,7 +1274,7 @@
       if (pending && pending.qid === now.qid && pending.tries >= 2) {
         failed.add(now.qid);
         if (!L.paused) call("pause");
-        toast("“" + now.name + "” can't play for you. You'll be back with the next song", 4500);
+        toast((quizOn() ? "This song" : "“" + now.name + "”") + " can't play for you. You'll be back with the next song", 4500);
         return "unavailable";
       }
       pending = { qid: now.qid, at: Date.now(), tries: (pending && pending.qid === now.qid ? pending.tries : 0) + 1 };
@@ -1342,6 +1403,7 @@
     const url = URL.createObjectURL(blob);
     have.set(fid, url);
     blobs.set(fid, came);
+    level(fid, blob);
     if (/^video\//i.test(blob.type || "")) videos.add(fid);
     M.readTags(came).then((t) => {
       if (t && t.cover) addCover(fid, t.cover);
@@ -1412,6 +1474,7 @@
   function forget(fid) {
     for (const m of [have, covers]) { if (m.has(fid)) URL.revokeObjectURL(m.get(fid)); m.delete(fid); }
     blobs.delete(fid);
+    gains.delete(fid);
     videos.delete(fid);
     wantSave.delete(fid);
   }
@@ -1599,6 +1662,7 @@
       const fid = fidOf(t);
       have.set(fid, url);
       blobs.set(fid, f);
+      level(fid, f, got.ms);
       if (got.video || isVid) videos.add(fid);
       if (tags.cover) addCover(fid, tags.cover);
       else if (got.video || isVid) captureVideoCover(fid, url);
@@ -1782,6 +1846,52 @@
     if (enc.state !== "closed") enc.close();
     if (failed || !packets.length) throw failed || new Error("nothing came out");
     return new Blob(M.opus.file(head, packets, left.length, pic && new Uint8Array(pic)), { type: "audio/ogg" });
+  }
+
+  /* ---- as loud as Spotify's songs ---- */
+  // Spotify makes all songs about equally loud ("Volume normalization" in its
+  // settings). A file is as loud as it was made, and mostly a good deal louder
+  // than that. So every file is measured once it's here, the way Spotify
+  // measures songs (loudness.js), and played at the same level.
+
+  const LEVELS = [-19, -14, -11];  // in LUFS: "Quiet", "Normal" and "Loud" in Spotify's settings
+  const HEAR = 16000;              // samples a second: enough to tell, and small in memory
+  const HEAR_MAX = 10 * 60 * 1000; // a longer file would still take too much of it
+  const HEAR_WAIT = 4000;          // ms a file's start waits for this at most
+  const gains = new Map();         // fid -> how much louder (or quieter) it plays
+  const measuring = new Map();     // fid -> since when
+  let eased = 1;                   // the gain right now, on its way to the file's own
+
+  async function wanted() {
+    try {
+      const q = spice().Platform.SettingsAPI.quality;
+      if (await within(q.normalizeVolume.getValue(), 1500) === false) return 0; // switched off in Spotify
+      return LEVELS[await within(q.volumeLevel.getValue(), 1500)] || LEVELS[1];
+    } catch (_) { return LEVELS[1]; }
+  }
+  async function level(fid, blob, ms) {
+    const t = T.room && [T.room.now, ...comingUp(T.room)].find((x) => fidOf(x) === fid);
+    const long = ms || (t && t.duration) || 0;
+    if (gains.has(fid) || measuring.has(fid) || !(long > 0 && long <= HEAR_MAX)) return;
+    measuring.set(fid, Date.now());
+    try {
+      const want = await wanted();
+      if (!want) return;
+      const pcm = await new OfflineAudioContext(2, 1, HEAR).decodeAudioData(await blob.arrayBuffer());
+      const gain = Math.pow(10, (want - await M.loudness(pcm)) / 20);
+      if (have.has(fid) && gain > 0) gains.set(fid, Math.min(4, Math.max(0.05, gain)));
+    } catch (e) { warn("loudness", e); } finally {
+      measuring.delete(fid);
+      if (steering() && fidOf(T.room.now) === fid) sync();
+    }
+  }
+
+  // How loud the file plays: Spotify's volume, and what brings it to its level.
+  // If that's only known once it plays, it gets there little by little.
+  function setVolume(a, playing) {
+    const want = gains.get(a.dataset.fid) || 1;
+    eased = playing && Math.abs(want - eased) > 0.02 ? eased + (want - eased) * 0.3 : want;
+    a.volume = Math.min(1, volume() * eased);
   }
 
   function resetTransfers() {
@@ -2014,7 +2124,8 @@
     const a = url ? player() : null;
     if (a && a.dataset.fid !== fid) { a.dataset.fid = fid; a.src = url; a.playbackRate = 1; }
     // Loaded: tell the lobby, it may be waiting for us.
-    if (a && a.readyState >= 2 && r.wait && r.wait.qid === now.qid && readyFor !== now.qid && !(r.wait.ready || []).includes(T.you)) {
+    const soon = measuring.has(fid) && Date.now() - measuring.get(fid) < HEAR_WAIT;
+    if (a && a.readyState >= 2 && !soon && r.wait && r.wait.qid === now.qid && readyFor !== now.qid && !(r.wait.ready || []).includes(T.you)) {
       readyFor = now.qid;
       send({ type: "ready", qid: now.qid });
     }
@@ -2031,7 +2142,7 @@
       return missing.has(fid) || !owner || owner.id === T.you || (!owner.online && !loading.has(fid)) ? "unavailable" : "file";
     }
     if (a.readyState < 2 || a.seeking) return "loading";
-    a.volume = volume();
+    if (a.paused) setVolume(a);
     const exp = expected(r) / 1000, end = (now.duration || a.duration * 1000 || 0) / 1000;
     if (r.play.paused) {
       stopFile();
@@ -2040,7 +2151,7 @@
     }
     if (end && exp >= end - 0.1) { stopFile(); return "ok"; }
     if (blocked) return "blocked";
-    if (!volTimer) volTimer = setInterval(() => { if (audio && !audio.paused) audio.volume = volume(); }, 300);
+    if (!volTimer) volTimer = setInterval(() => { if (audio && !audio.paused) setVolume(audio, true); }, 300);
     if (a.paused) {
       a.currentTime = exp;
       a.playbackRate = 1;
@@ -2064,7 +2175,7 @@
 
   const PIC = "spotify:localfileimage:"; // where Spotify looks for covers of Local Files: this and the song's link
   const made = new WeakSet();            // the states that aren't Spotify's own
-  let shown = null, real = null, readied = false, eyes = [], noCover = "";
+  let shown = null, real = null, queue = null, readied = false, eyes = [], noCover = "", mark = "";
 
   const STEER = {
     canPause: true, canResume: true, canSeek: true, canSkipPrevious: true, canSkipNext: true,
@@ -2094,8 +2205,10 @@
     if (!ev || typeof ev.emit !== "function") return null;
     const own = Object.prototype.hasOwnProperty.call(ev, "emit"), emit = ev.emit;
     const ours = ev.emit = function (name, state, ...rest) {
+      if (name === "queue_update") { queue = state; state = discreet(state); }
       if (name === "update" && !made.has(state)) {
         real = state;
+        if (!shown && guessing() && !isAd(state && state.item)) showSecret(); // the ad is over
         if (shown) {
           nudge(); // a media key can start Spotify's own song
           if (!isAd(state && state.item)) state = fileState();
@@ -2126,9 +2239,9 @@
     made.add(st);
     return st;
   }
-  function tell(state) {
+  function tell(state, name = "update") {
     try {
-      const p = api().getEvents().emit("update", state);
+      const p = api().getEvents().emit(name, state);
       if (p && p.catch) p.catch((e) => warn("player", e));
     } catch (e) { warn("player", e); }
   }
@@ -2165,24 +2278,42 @@
   function showFile(state) {
     setSync(state);
     if (!patched || !patched.untap) return;
-    ready();
-    const r = T.room, t = r.now, fid = fidOf(t), ms = t.duration || 0, now = Date.now(), st = api().getState();
+    const r = T.room, t = r.now, fid = fidOf(t), ms = t.duration || 0;
     const paused = stopped(r) || state === "unavailable", buffering = !paused && (r.play.paused || !have.has(fid));
     const same = !!shown && shown.qid === t.qid && shown.paused === paused && shown.buffering === buffering;
     // Where it is: where the lobby is, or where it stopped just for you.
     let pos = expected(r);
     if (!r.play.paused && (paused || buffering)) pos = same ? shown.pos : audio && audio.dataset.fid === fid ? audio.currentTime * 1000 : pos;
     const pic = covers.get(fid) || (noCover = noCover || URL.createObjectURL(new Blob([NOTE], { type: "image/svg+xml" })));
-    if (same && shown.pic === pic && shown.ms === ms && (made.has(st) || now - shown.at < 300)) {
-      const bar = barAt(shown);
-      if (Math.abs(Math.min(bar, ms || bar) - pos) < 400) return; // Spotify's time bar is right
+    present({ qid: t.qid, fid, ms, paused, buffering, pos, pic }, t);
+  }
+  // Spotify's player shows this from now on, unless it does already.
+  function present(next, t) {
+    ready();
+    const old = shown, now = Date.now(), st = api().getState();
+    if (old && ["qid", "ms", "paused", "buffering", "pic"].every((k) => old[k] === next[k]) && (made.has(st) || now - old.at < 300)) {
+      const bar = barAt(old);
+      if (Math.abs(Math.min(bar, next.ms || bar) - next.pos) < 400) return; // Spotify's time bar is right
     }
-    const old = shown;
-    shown = { qid: t.qid, fid, ms, paused, buffering, pos, at: now, pic, item: fileItem(t, pic, ms), over: 0 };
+    shown = { ...next, at: now, item: fileItem(t, next.pic, next.ms), over: 0 };
     if (!old) for (const d of pages()) watch(d);
-    else if (old.pic !== pic) for (const d of pages()) for (const i of d.images) if (i.getAttribute("src") === old.pic) i.src = pic;
+    else if (old.pic !== next.pic) for (const d of pages()) for (const i of d.images) if (i.getAttribute("src") === old.pic) i.src = next.pic;
     tellFile();
   }
+
+  // In a quiz Spotify's player mustn't tell which song is on. It shows a
+  // question mark instead, and its time bar how long you still have. (The
+  // title is still in Windows' own media controls: nobody has to look there.)
+  function showSecret() {
+    if (!patched || !patched.untap) return;
+    const q = T.room.quiz, on = q.phase === "guess", ms = on ? q.until - q.began : GUESS_MS;
+    mark = mark || URL.createObjectURL(new Blob([MARK], { type: "image/svg+xml" }));
+    const still = hold && shown && shown.secret && shown.paused;
+    present({ qid: T.room.now.qid, fid: "", ms, paused: hold, buffering: !hold && !on, pos: still ? shown.pos : on ? serverNow() - q.began : 0, pic: mark, secret: true },
+      { name: "Song " + q.round + " of " + q.of, artists: "Which song is this?" });
+  }
+  // Spotify's queue names the song that's on, too.
+  const discreet = (list) => (list && list.current && shown && shown.secret ? { ...list, current: shown.item } : list);
   // Something else is on. Spotify's player keeps the file until the lobby's
   // next song is there, or its old one would show up in between.
   function hideFile(soon) {
@@ -2194,13 +2325,16 @@
     }
     for (const eye of eyes) eye.disconnect();
     eyes = [];
+    const secret = shown.secret;
     shown = null;
     tell(real || BLANK);
+    if (secret && queue) tell(queue, "queue_update");
   }
 
   // The cover: Spotify looks for one under the song's link. It only has those
   // of its own Local Files, so ours goes in wherever it asks for this one.
   const NOTE = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 64 64"><path fill="#282828" d="M0 0h64v64H0z"/><g transform="translate(20 20)" fill="none" stroke="#8a8a8a" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></g></svg>';
+  const MARK = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 64 64"><path fill="#282828" d="M0 0h64v64H0z"/><g fill="none" stroke="#b3b3b3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24.5 25.5a7.5 7.5 0 1 1 11.6 6.3c-2.7 1.800-4.100 3.300-4.100 6.200"/><path d="M32 46h.01"/></g></svg>';
   const pages = () => { const mini = window.documentPictureInPicture; return [document].concat((mini && mini.window && mini.window.document) || []); };
   function paint(img) {
     const src = img.getAttribute("src") || "";
@@ -2219,8 +2353,82 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* The song quiz                                                       */
+  /* ------------------------------------------------------------------ */
+  // Whoever controls the lobby picks one of their lists. The lobby server gets
+  // some of its songs, asks and counts. Everyone's Spotify plays the song and
+  // keeps its title to itself until the answer is out.
+
+  const LIKED = { uri: "spotify:collection:tracks", name: "Liked Songs" };
+  async function myLists() {
+    const lists = [LIKED];
+    const dig = (items) => {
+      for (const x of items || []) {
+        if (x && x.type === "folder") dig(x.items);
+        else if (x && x.name && typeOf(x.uri) === "playlist") lists.push({ uri: x.uri, name: String(x.name) });
+      }
+    };
+    try { dig((await spice().Platform.RootlistAPI.getContents()).items); } catch (e) { warn("playlists", e); }
+    return lists;
+  }
+
+  // From the start of the list, and if it's a long one also from further down.
+  async function startQuiz(uri) {
+    if (quizzing || !steering()) return;
+    quizzing = true;
+    emit();
+    try {
+      const list = await within(listOf(uri, { limit: 200 }), 15000);
+      const more = list.total > 200 ? await within(listOf(uri, { offset: 200 + Math.floor(Math.random() * Math.max(1, list.total - 400)), limit: 200 }), 15000) : { tracks: [] };
+      const songs = list.tracks.concat(more.tracks).filter((t) => TRACK.test(t.uri) && t.name && !(t.duration && t.duration < QUIZ_MIN));
+      if (steering()) command({ type: "quiz", name: list.name, tracks: shuffle(songs).slice(0, QUIZ_SONGS).map(strip) });
+    } catch (e) { warn("quiz", e); toast("Couldn't read that list"); }
+    quizzing = false;
+    emit();
+  }
+
+  // What you picked this time. -1: something, but only the lobby server knows what.
+  function picked(q) {
+    if (answered && answered.quiz === q.id && answered.round === q.round) return answered.i;
+    const p = q.picks[T.you];
+    return p ? p.i : q.answered.includes(T.you) ? -1 : null;
+  }
+  function pick(i) {
+    const q = T.room && T.room.quiz;
+    if (!q || q.phase !== "guess" || picked(q) !== null) return false;
+    if (command({ type: "pick", quiz: q.id, round: q.round, i })) { answered = { quiz: q.id, round: q.round, i }; emit(); }
+    return true;
+  }
+
+  // Everyone's points, the best first.
+  const standings = (r) => r.members.filter((m) => r.quiz.scores[m.id] != null).map((m) => ({ m, points: Number(r.quiz.scores[m.id]) || 0 })).sort((a, b) => b.points - a.points);
+  function verdict(r) {
+    const all = standings(r), best = all.filter((x) => x.points && x.points === all[0].points);
+    return best.length > 1 ? "It's a draw!" : !best.length ? "The quiz is over" : best[0].m.id === T.you ? "You won!" : best[0].m.name + " won!";
+  }
+  function announceQuiz(a, b) {
+    const was = a.quiz, q = b.quiz;
+    if (q && q.phase !== "done" && (!was || was.id !== q.id)) { // it's played in the tab
+      if (q.by !== T.you) toast((who(b, q.by) || "Someone") + " started a song quiz", 3500);
+      M.hub.open("together");
+    } else if (was && was.phase !== "done" && (!q || q.phase === "done") && (!q || !views.size)) toast(q ? verdict(b) + " The song quiz is over." : "The song quiz is over", 4000);
+  }
+
+  /* ------------------------------------------------------------------ */
   /* The Together tab                                                    */
   /* ------------------------------------------------------------------ */
+
+  // Puts these into a box, for what's in it now. What was in there already
+  // stays where it is: taken out for a moment, its animation would start over
+  // and a click get lost. The old ones go last, or the page would be short for
+  // a moment and jump to its top. (And without overflow-anchor: none, the
+  // browser would scroll down to where they were pushed.)
+  function place(box, nodes) {
+    const want = nodes.filter(Boolean);
+    let at = box.firstChild;
+    for (const n of want) if (n.parentNode === box) at = n.nextSibling; else box.insertBefore(n, at);
+    for (const n of Array.from(box.childNodes)) if (!want.includes(n)) n.remove();
+  }
 
   const SVG = (d, extra) => '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"' + (extra ? " " + extra : "") + ">" + d + "</svg>";
   const FILL = 'fill="currentColor" stroke="none"';
@@ -2488,7 +2696,7 @@
         el("span", { class: "mogg-tg-who" }, by),
         el("div", { class: "mogg-tg-acts" },
           can ? iconBtn(IC.play, "Play now", () => command({ type: "play", g: grp.id })) : null,
-          can || grp.by === T.you ? confirmBtn("grp:" + grp.id, IC.x, "Remove all " + songs.length + " songs", "Remove?", () => command({ type: "remove", g: grp.id })) : null)),
+          can || grp.by === T.you ? confirmBtn("grp:" + grp.id, IC.x, "Remove all " + songs.length + " songs", "Remove?", () => remove({ g: grp.id }, grp.name)) : null)),
       open ? el("ol", { class: "mogg-tg-list sub" }, songs.map((t, k) => trackRow(r, t, at + k, acts(t)))) : null);
   }
 
@@ -2500,7 +2708,7 @@
       return [
         dl,
         can ? iconBtn(IC.play, "Play now", () => command({ type: "play", qid: t.qid })) : null,
-        can || t.by === T.you ? iconBtn(IC.x, "Remove", () => command({ type: "remove", qid: t.qid })) : null,
+        can || t.by === T.you ? iconBtn(IC.x, "Remove", () => remove({ qid: t.qid }, t.name)) : null,
       ];
     };
     // Songs of one playlist that sit next to each other in the queue become one row.
@@ -2520,7 +2728,7 @@
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
         el("div", { class: "mogg-tg-sec-acts" },
           T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video file from your PC for everyone. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
-          host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
+          host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => remove({})) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
         : el("p", { class: "mogg-tg-empty" }, "The queue is empty. Right-click a song, album or playlist in Spotify and choose " + addWord() + (T.files ? ", or add a file from your PC." : ".")),
@@ -2531,6 +2739,103 @@
       r.auto.length ? el("div", { class: "mogg-tg-ctx" },
         el("div", { class: "mogg-tg-ctx-h" }, "Then ", el("b", null, "similar songs")),
         el("ol", { class: "mogg-tg-list dim" }, r.auto.slice(0, 3).map((t, i) => trackRow(r, t, before + i, null)))) : null);
+  }
+
+  /* ---- the quiz in it ---- */
+
+  function scoreList(r, final) {
+    const q = r.quiz, all = standings(r);
+    return el("ul", { class: "mogg-tg-people" }, all.map(({ m, points }) => {
+      const p = q.picks[m.id];
+      return el("li", { class: "mogg-tg-person" + (m.online ? "" : " off") },
+        final ? el("span", { class: "mogg-tg-n" }, String(1 + all.filter((x) => x.points > points).length)) : null,
+        face(m),
+        el("b", { title: m.name }, m.name + (m.id === T.you ? " (you)" : "")),
+        p && p.points ? el("span", { class: "mogg-tg-plus" }, "+" + p.points)
+          : q.phase === "guess" && q.answered.includes(m.id) ? el("span", { class: "mogg-tg-plus", title: "Has picked something", html: M.icons.check }) : null,
+        el("span", { class: "mogg-tg-points" }, points.toLocaleString("en-US")));
+    }), r.members.filter((m) => m.old && m.online).map((m) => el("li", { class: "mogg-tg-person off", title: m.name + " needs the newest Moggtify to play along" },
+      face(m), el("b", null, m.name), el("span", { class: "mogg-tg-away" }, "older Moggtify"))));
+  }
+
+  // The question that's on. Only what has changed is made anew.
+  function quizView() {
+    const node = el("section"), parts = {};
+    let seen = 0;
+    const part = (name, state, make) => {
+      const key = JSON.stringify(state);
+      if (!parts[name] || parts[name].key !== key) parts[name] = { key, node: make() };
+      return parts[name].node;
+    };
+    const says = (q) => {
+      if (q.phase === "ready") return q.round === 1 ? "Listen and pick the title. The faster you are, the more points you get." : "Get ready …";
+      if (q.phase === "guess") return "Which song is this?";
+      const p = q.picks[T.you];
+      return !p ? "Time's up" : p.points ? "Right! +" + p.points : "Not that one";
+    };
+    const time = (q) => {
+      const style = { animationDuration: q.until - q.began + "ms", animationDelay: q.began - serverNow() + "ms" };
+      return el("div", { class: "mogg-tg-time " + q.phase }, q.phase === "reveal" ? null : el("i", { style }));
+    };
+    const answers = (q, mine) => el("div", { class: "mogg-tg-answers" }, (q.answers.length ? q.answers : [null, null, null, null]).map((a, i) => {
+      const open = q.phase === "reveal", right = open && i === q.right, wrong = open && !right && i === mine;
+      const how = right ? " right" : wrong ? " wrong" : i === mine ? " mine" : !a || open || mine !== null ? " dim" : "";
+      return el("button", { type: "button", class: "mogg-tg-answer" + how, disabled: q.phase !== "guess" || mine !== null, title: a && a.name, onclick: () => pick(i) },
+        right || wrong ? el("span", { class: "k", html: right ? M.icons.check : IC.x }) : el("span", { class: "k" }, String(i + 1)),
+        a ? el("span", { class: "t" }, el("b", null, a.name), el("span", null, a.artists)) : null);
+    }));
+    return (r) => {
+      const q = r.quiz, mine = picked(q), round = [q.id, q.round, q.phase];
+      node.className = "mogg-tg-now mogg-tg-quiz " + q.phase;
+      if (seen !== q.id) { // you may have been further down when it started
+        seen = q.id;
+        setTimeout(() => { for (let n = node.parentElement; n; n = n.parentElement) if (n.scrollTop) n.scrollTop = 0; }, 0);
+      }
+      place(node, [
+        part("head", [round, mine, canControl(), isArmed("quiz")], () => el("div", { class: "mogg-tg-quiz-h" },
+          q.phase === "reveal" ? cover(r.now.image, "mogg-tg-cover") : el("span", { class: "mogg-tg-cover none" }, "?"),
+          el("div", { class: "mogg-tg-now-txt" },
+            el("b", null, "Song " + q.round + " of " + q.of),
+            el("p", { class: "wrap" }, says(q), el("span", { class: "mogg-tg-sync" }))),
+          canControl() ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("quiz") ? " ask" : ""), onclick: () => confirmClick("quiz", () => command({ type: "quiz-end" })) }, isArmed("quiz") ? "End it for everyone?" : "End quiz") : null)),
+        part("time", [round, clockReady], () => time(q)),
+        part("answers", [round, mine], () => answers(q, mine)),
+        scoreList(r),
+      ]);
+      return node;
+    };
+  }
+
+  function resultView(r) {
+    const q = r.quiz;
+    return el("section", { class: "mogg-tg-now mogg-tg-quiz" },
+      el("div", { class: "mogg-tg-now-txt" }, el("b", null, verdict(r)), el("p", null, q.of + (q.of === 1 ? " song" : " songs") + (q.name ? " from " + q.name : ""))),
+      scoreList(r, true),
+      el("div", { class: "mogg-tg-quiz-go" },
+        canControl() ? el("button", { type: "button", class: "mogg-btn mogg-cfg-main", disabled: quizzing, onclick: () => startQuiz(readJSON(QUIZ_KEY) || LIKED.uri) }, quizzing ? "Getting songs …" : "Play again") : null,
+        el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost", onclick: () => { closed = q.id; emit(); } }, "Close")));
+  }
+
+  // Where one starts: which list, and go.
+  function quizStart() {
+    const select = el("select", { class: "mogg-input mogg-tg-select", "aria-label": "Songs for the quiz", onchange: () => writeJSON(QUIZ_KEY, select.value) });
+    const go = el("button", { type: "button", class: "mogg-btn mogg-cfg-main", onclick: () => startQuiz(select.value) });
+    const node = el("section", { class: "mogg-tg-sec" },
+      el("div", { class: "mogg-tg-sec-h" }, el("h3", null, "Song quiz")),
+      el("p", { class: "mogg-tg-hint" }, "Everyone hears the same song and picks its title. The faster you are, the more points you get."),
+      el("div", { class: "mogg-tg-quiz-go" }, select, go));
+    const fill = (lists) => {
+      select.replaceChildren(...lists.map((l) => el("option", { value: l.uri }, l.name)));
+      const last = readJSON(QUIZ_KEY);
+      if (lists.some((l) => l.uri === last)) select.value = last;
+    };
+    let filled = false;
+    return () => {
+      if (!filled) { filled = true; fill([LIKED]); myLists().then(fill); }
+      go.disabled = quizzing;
+      go.textContent = quizzing ? "Getting songs …" : "Start quiz";
+      return node;
+    };
   }
 
   function peopleView(r) {
@@ -2557,9 +2862,9 @@
         : el("p", { class: "mogg-tg-hint" }, r.settings.guestsControl ? "Everyone can play, pause and skip." : "Only the host controls playback. You can still add songs to the queue."));
   }
 
-  function lobbyView(r) {
-    const online = r.members.filter((m) => m.online);
-    return el("div", { class: "mogg-tg" },
+  function lobbyView(r, quiz, start) {
+    const online = r.members.filter((m) => m.online), q = r.quiz;
+    const head = [
       el("section", { class: "mogg-tg-head" },
         el("div", null,
           el("span", { class: "mogg-tg-k" }, T.status === "live" ? "Lobby code" : "Reconnecting …"),
@@ -2571,13 +2876,13 @@
         el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost mogg-tg-leave", onclick: leave }, el("span", { class: "i", html: IC.leave }), "Leave")),
       inviteView(),
       tiedView(),
-      nowView(r),
-      queueView(r),
-      peopleView(r));
+    ];
+    if (q && q.phase !== "done") return [inviteView(), tiedView(), quiz(r), head[0]]; // nothing else matters now
+    return [...head, q && q.id !== closed ? resultView(r) : null, nowView(r), queueView(r), T.quiz && canControl() ? start() : null, peopleView(r)];
   }
 
   function renderTab() {
-    const root = el("div", { class: "mogg-tg-root" });
+    const root = el("div", { class: "mogg-tg-root" }), lobby = el("div", { class: "mogg-tg" }), quiz = quizView(), start = quizStart();
     // Audio files dropped on the tab play for the lobby.
     const carriesFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
     root.addEventListener("dragover", (e) => {
@@ -2628,15 +2933,16 @@
     const draw = (kind) => {
       if (kind === "sync") { syncChip(); return; }
       const focused = document.activeElement === input;
-      root.replaceChildren(T.room && (T.status === "live" || T.status === "reconnecting") ? lobbyView(T.room) : idleView(input));
+      if (T.room && (T.status === "live" || T.status === "reconnecting")) { place(lobby, lobbyView(T.room, quiz, start)); place(root, [lobby]); } else place(root, [idleView(input)]);
       if (focused) input.focus();
       progress();
       syncChip();
     };
     views.add(draw);
     const timer = setInterval(progress, 500);
+    const keys = [0, 1, 2, 3].map((i) => M.hotkey(String(i + 1), () => pick(i)));
     draw();
-    return { node: root, dispose() { views.delete(draw); clearInterval(timer); } };
+    return { node: root, dispose() { views.delete(draw); clearInterval(timer); keys.forEach((off) => off()); } };
   }
 
   // The Moggtify link in Spotify's top bar shows how many are listening.
@@ -2654,6 +2960,7 @@
 .custom-navlink[data-mogg-live]::after{content:attr(data-mogg-live);position:absolute;top:-3px;right:-5px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:99px;background:var(--spice-button-active,#1ed760);color:var(--mogg-accent-text,#000);font-size:10px;font-weight:800;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--spice-main,#121212);pointer-events:none}
 
 .mogg-tg{display:flex;flex-direction:column;gap:22px}
+.mogg-tg-root{overflow-anchor:none}
 .mogg-tg-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
 .mogg-tg-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:0;padding:18px;border-radius:12px;background:var(--mh-fill);box-shadow:inset 0 0 0 1px var(--mh-line)}
 .mogg-tg-card b{font-size:15px;font-weight:800;color:var(--mh-text)}
@@ -2729,6 +3036,48 @@
 .mogg-tg-sync.ad,.mogg-tg-sync.unavailable,.mogg-tg-sync.blocked{color:#f5a623}
 .mogg-tg-by{max-width:100%;margin-left:auto;padding-left:10px;box-sizing:border-box;font-size:12px;color:var(--mh-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
+.mogg-tg-quiz{flex-direction:column;align-items:stretch;gap:16px}
+.mogg-tg-quiz-h{display:flex;align-items:center;gap:18px;min-width:0}
+.mogg-tg-quiz-h .mogg-tg-text{flex:none;align-self:flex-start}
+.mogg-tg-quiz .mogg-tg-cover.none{font-size:44px;font-weight:800}
+.mogg-tg-quiz .mogg-tg-sync.ok,.mogg-tg-quiz.ready .mogg-tg-sync.loading{display:none}
+.mogg-tg-time{height:4px;border-radius:99px;overflow:hidden;background:var(--mh-fill3)}
+.mogg-tg-time.reveal{visibility:hidden}
+.mogg-tg-time i{display:block;height:100%;border-radius:inherit;background:var(--mh-text);transform-origin:0 50%;animation:mogg-tg-time linear both}
+.mogg-tg-time.ready i{background:var(--mh-sub);animation-direction:reverse}
+@keyframes mogg-tg-time{to{transform:scaleX(0)}}
+.mogg-tg-answers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(150px,34%)),1fr));gap:8px}
+.mogg-tg-answer{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:14px;min-width:0;min-height:82px;padding:12px 16px;border-radius:10px;background:var(--mh-fill2);color:var(--mh-text);transition:background-color .15s ease,opacity .15s ease}
+.mogg-tg-answer:hover{background:var(--mh-fill3)}
+.mogg-tg-answer:focus-visible{outline:2px solid var(--mh-accent);outline-offset:2px}
+.mogg-tg-answer[disabled]{cursor:default;background:var(--mh-fill2)}
+.mogg-tg-answer .k{flex:none;display:grid;place-items:center;width:18px;font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;opacity:.6}
+.mogg-tg-answer .k svg{width:18px;height:18px}
+.mogg-tg-answer .t{min-width:0}
+.mogg-tg-answer b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:15px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.mogg-tg-answer .t span{display:block;margin-top:2px;font-size:12.5px;line-height:1.3;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mogg-tg-answer.dim{opacity:.4}
+.mogg-tg-answer.mine{box-shadow:inset 0 0 0 2px var(--mh-text)}
+.mogg-tg-answer.right{background:var(--mh-accent);color:var(--mh-on-accent)}
+.mogg-tg-answer.wrong{background:rgba(226,33,52,.85);color:#fff}
+.mogg-tg-answer.right .k,.mogg-tg-answer.wrong .k{opacity:1}
+.mogg-tg-plus{display:grid;font-size:12.5px;font-weight:700;color:var(--mh-accent)}
+.mogg-tg-plus svg{width:15px;height:15px}
+.mogg-tg-points{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--mh-text)}
+.mogg-tg-quiz-go{display:flex;flex-wrap:wrap;gap:8px}
+.mogg-tg-quiz-go .mogg-btn{height:38px}
+.mogg-tg-hint+.mogg-tg-quiz-go{margin-top:12px}
+.mogg-input.mogg-tg-select{flex:0 1 320px;min-width:0;width:auto;margin:0;line-height:38px;padding-right:34px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8a8a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:18px}
+.mogg-tg-select option{background-color:var(--mh-base);color:var(--mh-text)}
+@media (max-width:860px),(max-height:680px){
+.mogg-tg-quiz{gap:12px}
+.mogg-tg-quiz .mogg-tg-cover{width:56px;height:56px}
+.mogg-tg-quiz .mogg-tg-cover.none{font-size:28px}
+.mogg-tg-answer{min-height:62px;padding:8px 12px;gap:10px}
+.mogg-tg-answer b{font-size:14px}
+}
+@media (prefers-reduced-motion:reduce){.mogg-tg-time i{animation-timing-function:steps(20)}}
+
 .mogg-tg-sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}
 .mogg-tg-sec-h h3{margin:0;font-size:16px;font-weight:800;color:var(--mh-text)}
 .mogg-tg-sec-h h3 span{margin-left:8px;font-size:12px;font-weight:700;color:var(--mh-sub)}
@@ -2775,7 +3124,7 @@
 .mogg-tg-crown svg{width:15px;height:15px}
 .mogg-tg-away{font-size:11.5px;color:var(--mh-sub)}
 .mogg-tg-set{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:13.5px;color:var(--mh-text)}
-.mogg-tg-hint{margin:10px 0 0;font-size:12.5px;color:var(--mh-sub)}
+.mogg-tg p.mogg-tg-hint{margin:10px 0 0;font-size:12.5px;color:var(--mh-sub)}
 @media (max-width:640px){.mogg-tg-who{display:none}.mogg-tg-row{grid-template-columns:22px 40px minmax(0,1fr) 94px}.mogg-tg-cover{width:72px;height:72px}}
 `;
 
@@ -2788,6 +3137,7 @@
     active: () => T.status !== "idle",
     live: () => T.status === "live",
     status: () => T.status,
+    sync: () => T.sync,
     room: () => T.room,
     create,
     join: (code) => join(code),

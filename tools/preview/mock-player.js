@@ -11,6 +11,8 @@
  *                   8 seconds to turn one into something else
  *   ?device=Laptop  Spotify plays on another computer
  *   ?jam=Max        you're in a Spotify Jam with Max
+ *   ?normalize=off  "Volume normalization" is off in Spotify's settings
+ *   ?speed=off      this Spotify can't play songs slower or faster
  * PlayerAPI has the real method names, so Moggtify can steer it the way it
  * steers Spotify, and passes its news on like the real one: everyone, the bar
  * included, only knows what an "update" said. The left sidebar becomes two
@@ -49,6 +51,9 @@
     ["Slow Motion", "Ferro", 33000], ["Rooftops", "Mina Sol", 30000], ["Parallel", "Mina Sol", 35000],
     ["Dial Tone", "Nova Lane", 29000], ["Blue Hour", "Ferro", 31000], ["Ghost Notes", "Mina Sol", 36000],
     ["Runaway Lights", "Nova Lane", 34000], ["Undertow", "Ferro", 38000], ["Last Train", "Mina Sol", 27000],
+    // And these are only in "Quiz Night", which isn't in the sidebar.
+    ["Everything I Never Told You About the Summer We Spent Driving Nowhere (feat. Nova Lane) - Extended Version", "The Moggers, Nova Lane, Mina Sol, Juno Park, Sora Vale", 41000],
+    ["17", "Kite Club", 39000], ["Donaudampfschifffahrtsgesellschaftskapitänsmütze", "Kapelle Blau", 40000],
   ].map(([name, artist, ms], i) => ({
     type: "track", uri: "spotify:track:" + id22(i + 1), uid: "row" + (i + 1), name,
     artists: [{ name: artist }], album: { name: "Mock", images: [] }, duration: { milliseconds: ms }, isPlayable: true,
@@ -99,6 +104,7 @@
     ["spotify:playlist:" + id22(90)]: { name: "Moggers Mix", items: KNOWN.slice(0, 8) },
     ["spotify:playlist:" + id22(91)]: { name: "Late Night", items: KNOWN.slice(6) },
   };
+  const QUIZ_NIGHT = "spotify:playlist:" + id22(92);
   const LOCAL_FILES = "spotify:collection:local-files";
   const RADIO = "spotify:playlist:" + id22(95); // what "Go to song radio" would open
   const AD = { type: "ad", uri: "spotify:ad:" + id22(99), name: "Advertisement", artists: [{ name: "Spotify" }], duration: { milliseconds: 5000 }, metadata: { is_advertisement: "true" } };
@@ -114,7 +120,9 @@
     async emit(n, data) { await null; for (const f of (this._all[n] || []).slice()) f({ data }); }
   }
 
-  const progress = (st) => (st ? st.positionAsOfTimestamp + (st.isPaused || st.isBuffering ? 0 : Date.now() - st.timestamp) : 0);
+  const progress = (st) => (st ? st.positionAsOfTimestamp + (st.isPaused || st.isBuffering ? 0 : (Date.now() - st.timestamp) * (st.speed || 1)) : 0);
+  // Slowed & Sped up: a song can carry a note with its speed. The state only ever says 1.
+  const speedOf = (it) => (q.get("speed") !== "off" && it && it.metadata && Number(it.metadata["item.speed"])) || 1;
 
   class PlayerAPI {
     constructor() {
@@ -123,17 +131,21 @@
       this._events.addListener("update", ({ data }) => { this._state = data; });
       this._s = { list: [], idx: -1, queue: [], item: null, paused: true, pos: 0, at: Date.now(), loading: 0, ad: null, then: null, played: 0 };
       this.calls = [];
+      this._contextPlayer = { getPositionState: async () => ({ error: 0, timestamp: BigInt(Date.now()), position: BigInt(Math.max(0, Math.round(this._now()) - 20)), playbackSpeed: 1 }) };
       setInterval(() => this._tick(), 100);
     }
-    _now() { const s = this._s; return s.paused ? s.pos : s.pos + (Date.now() - s.at); }
+    _now() { const s = this._s; return s.paused ? s.pos : s.pos + (Date.now() - s.at) * speedOf(this._item()); }
     _item() { return this._s.ad || this._s.item; }
     getEvents() { return this._events; }
     getState() { return this._state; }
+    getQueue() { const s = this._s; return { current: this._item(), queued: s.queue.slice(), nextUp: s.list.slice(s.idx + 1) }; }
     _publish() {
       const s = this._s, item = this._item();
+      if (item !== this._told) { this._told = item; this._events.emit("queue_update", this.getQueue()); }
       this._events.emit("update", {
-        item, context: { uri: "", metadata: {} }, hasContext: !!item, isPaused: s.paused, isBuffering: !!s.loading, speed: 1, shuffle: false,
+        item, context: s.ctx || { uri: "", metadata: {} }, hasContext: !!item, isPaused: s.paused, isBuffering: !!s.loading, speed: 1, shuffle: false, repeat: 0,
         positionAsOfTimestamp: Math.round(this._now()), timestamp: Date.now(), duration: item ? item.duration.milliseconds : 0,
+        previousItems: s.idx > 0 ? [s.list[s.idx - 1]] : [], nextItems: [...s.queue, ...s.list.slice(s.idx + 1), { uri: "spotify:delimiter", uid: "delimiter", metadata: { hidden: "true" } }],
       });
     }
     // Starting a song takes a moment, like the real thing. An ad may come first.
@@ -174,7 +186,7 @@
       const s = this._s;
       let next = s.queue.shift();
       if (!next && s.idx >= 0 && s.idx + 1 < s.list.length) next = s.list[++s.idx];
-      if (!next) { s.list = []; s.idx = -1; next = KNOWN[Math.floor(Math.random() * KNOWN.length)]; console.log("[mock] autoplay", next.name); }
+      if (!next) { s.list = []; s.idx = -1; next = { ...KNOWN[Math.floor(Math.random() * KNOWN.length)], provider: "autoplay" }; console.log("[mock] autoplay", next.name); }
       this._load(next, 0, false);
     }
     async play(ctx, origins, opts = {}) {
@@ -183,7 +195,10 @@
       if (opts.seekTo !== undefined && !Number.isInteger(opts.seekTo)) throw new RangeError("seekTo must be a whole number (BigInt)");
       const uri = ctx && ctx.uri;
       let list = [], idx = 0;
-      if (BY_URI[uri]) list = [BY_URI[uri]];
+      if (ctx && ctx.pages) { // a list made up by whoever calls
+        list = ctx.pages.flatMap((p) => p.items).filter((t) => BY_URI[t.uri]).map((t) => ({ ...BY_URI[t.uri], ...t }));
+        idx = Math.max(0, list.findIndex((t) => t.uri === (opts.skipTo || {}).uri));
+      } else if (BY_URI[uri]) list = [BY_URI[uri]];
       else if (/^spotify:station:/.test(uri)) list = [SONGS[13]]; // a radio: nobody can look up what it plays
       else if (PLAYLISTS[uri] || uri === LOCAL_FILES) {
         list = uri === LOCAL_FILES ? LOCAL : PLAYLISTS[uri].items;
@@ -191,7 +206,7 @@
         idx = Math.max(0, list.findIndex((t) => (sk.uid ? t.uid === sk.uid : t.uri === sk.uri)));
       } else throw new Error("mock: can't play " + uri);
       if (list[idx].uri === blocked) throw new Error("mock: this song isn't available");
-      this._s.list = list; this._s.idx = idx;
+      this._s.list = list; this._s.idx = idx; this._s.ctx = { uri, url: "context://" + uri, metadata: {} };
       this._load(list[idx], opts.seekTo || 0, !!opts.paused);
     }
     async pause() { const s = this._s; this.calls.push(["pause"]); if (s.paused) return; s.pos = this._now(); s.at = Date.now(); s.paused = true; this._publish(); }
@@ -215,7 +230,7 @@
     async skipTo(item) { this.calls.push(["skipTo", item && item.uri]); if (item && BY_URI[item.uri]) this._load(BY_URI[item.uri], 0, false); }
     async addToQueue(items) {
       this.calls.push(["addToQueue", items.length]);
-      for (const i of items) if (BY_URI[i.uri]) this._s.queue.push(BY_URI[i.uri]);
+      for (const i of items) if (BY_URI[i.uri]) this._s.queue.push({ ...BY_URI[i.uri], provider: "queue" });
     }
   }
   const api = new PlayerAPI();
@@ -262,12 +277,20 @@
     PlaylistAPI: {
       async getContents(uri, { offset = 0, limit = 100 } = {}) {
         await sleep(40);
-        const pl = uri === RADIO ? { items: [...KNOWN.slice(0, 5), ...SONGS.slice(12)] } : PLAYLISTS[uri];
+        const pl = uri === RADIO ? { items: [...KNOWN.slice(0, 5), ...SONGS.slice(12, 24)] } : uri === QUIZ_NIGHT ? { items: SONGS } : PLAYLISTS[uri];
         if (!pl) throw new Error("no such playlist");
         return { items: pl.items.slice(offset, offset + limit).map((t) => JSON.parse(JSON.stringify(t))), totalLength: pl.items.length, offset, limit };
       },
-      async getMetadata(uri) { return { name: (PLAYLISTS[uri] || {}).name || "" }; },
+      async getMetadata(uri) { return { name: uri === QUIZ_NIGHT ? "Quiz Night" : (PLAYLISTS[uri] || {}).name || "" }; },
     },
+    RootlistAPI: {
+      async getContents() {
+        await sleep(200);
+        const [a, b] = Object.entries(PLAYLISTS).map(([uri, pl]) => ({ type: "playlist", uri, name: pl.name }));
+        return { type: "folder", items: [a, { type: "folder", name: "Party", items: [b, { type: "playlist", uri: QUIZ_NIGHT, name: "Quiz Night" }] }, { type: "placeholder", uri: "" }] };
+      },
+    },
+    SettingsAPI: { quality: { normalizeVolume: { getValue: async () => q.get("normalize") !== "off" }, volumeLevel: { getValue: async () => 1 } } },
     LibraryAPI: { async getTracks({ offset = 0, limit = 50 } = {}) { const items = KNOWN.slice(2, 10); return { items: items.slice(offset, offset + limit), totalLength: items.length }; } },
   });
   const gqlTrack = (t) => ({ __typename: "Track", uri: t.uri, name: t.name, duration: { totalMilliseconds: t.duration.milliseconds }, artists: { items: t.artists.map((a) => ({ uri: artistUri(a.name), profile: { name: a.name } })) }, albumOfTrack: { coverArt: { sources: [] } } });
@@ -316,7 +339,7 @@
     play() { return api.resume(); }, pause() { return api.pause(); },
     next() { return api.skipToNext(); }, back() { return api.skipToPrevious(); },
     seek(p) { const d = api.getState().duration; return api.seekTo(Math.round(p <= 1 ? p * d : p)); },
-    getProgress: () => progress(api.getState()),
+    getProgress: () => { const st = api.getState(); return st ? progress({ ...st, speed: 1 }) : 0; }, // Spicetify's doesn't know about speeds
     getDuration: () => api.getState().duration,
     isPlaying: () => !api.getState().isPaused,
     playUri(uri, ctx = {}, opts = {}) { return api.play({ uri }, ctx, opts); },

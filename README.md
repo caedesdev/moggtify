@@ -96,7 +96,7 @@ sha256sum -c Moggtify-linux-amd64.sha256 && chmod +x Moggtify-linux-amd64 && ./M
 
 ### Web and Android
 
-Moggtify Web brings the designs, the Studio, the extras, configs and Listen together to Spotify's web player at [open.spotify.com](https://open.spotify.com). It's a userscript:
+Moggtify Web brings the designs, the Studio, the extras (all but Slowed & Sped up), configs and Listen together to Spotify's web player at [open.spotify.com](https://open.spotify.com). It's a userscript:
 
 1. Install a userscript manager: [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
 2. Open [**moggtify.user.js**](https://github.com/caedesdev/moggtify/releases/latest/download/moggtify.user.js) and click **Install**.
@@ -126,11 +126,11 @@ After Install, Spotify restarts with Moggtify. In the top bar, there's a new **M
 
 - **Designs.** 26 of Moggtify's own designs for the whole client, applied instantly and filterable by style: calm palettes, **Glass** (blurred cover art behind translucent panels), **Aurora** (slow drifting lights) and **Neon** (glowing outlines). The Spotify design keeps the original look: it's the default, and the one to pick when you use a theme from the Marketplace.
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
-- **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
+- **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar), Clean UI (hides upgrade buttons and banners) and Slowed & Sped up (plays songs slower or faster, pitch included; desktop app only).
 - **Marketplace.** The full Spicetify Marketplace, right inside Moggtify, so it needs no icon of its own in the top bar: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
-- **Together.** Listen with friends, no Premium needed. Start a lobby, send your friends the invite link, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own files work too: songs from Spotify's Local Files, and music and videos from your PC. When the queue is empty, similar songs keep playing. See [How does Listen together work?](#faq)
+- **Together.** Listen with friends, no Premium needed. Start a lobby, send your friends the invite link, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own files work too: songs from Spotify's Local Files, and music and videos from your PC. When the queue is empty, similar songs keep playing, and a song quiz shows who knows your playlists best. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
-- **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
+- **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*. If something doesn't work, **Report a problem** is here too.
 
 <p align="center">
   <img src="docs/screenshots/hub.png" width="860" alt="The Moggtify Hub inside Spotify">
@@ -176,6 +176,22 @@ The update helper checks GitHub for a new release shortly after you log in and e
 If the helper isn't running, for example because its autostart is switched off, the notification has the same **Update now** button. Moggtify then downloads the update right inside Spotify, checks it the same way and switches to it with **Reload now**. On *Automatic*, the helper brings `Moggtify.exe` itself up to date once it runs again.
 
 A download that doesn't match its checksum is thrown away. Versions before 1.2.0 have no updater, so update those once by hand.
+
+</details>
+
+<details>
+<summary><b>The music suddenly stops, or something else doesn't work. What can I do?</b></summary>
+
+<br>
+
+First click **Repair** in Moggtify: that fixes most problems, especially after a Spotify update. If it's still there, open the Hub's **Updates** tab and click **Report a problem**. Moggtify writes a short report there:
+
+- your versions of Moggtify, Spotify, Spicetify and Windows
+- what's switched on: extras, extensions, apps and the design
+- the last errors
+- when the music stopped, and who did it: you, an extension, Moggtify or Spotify itself
+
+There are no song titles, names, lobby codes or file names in it. Nothing is sent by itself: you see the whole text, and **Open GitHub** opens the bug form with it filled in. You only add what happened. With **Copy report** you can send it any other way.
 
 </details>
 
@@ -230,6 +246,15 @@ No. Moggtify doesn't block or skip ads and doesn't unlock Premium features. It c
 </details>
 
 <details>
+<summary><b>Slowed & Sped up says my Spotify doesn't play songs at another speed.</b></summary>
+
+<br>
+
+Spotify has no switch for this. Moggtify uses a setting that Spotify's player understands but doesn't offer, so a Spotify update can end it at any time. That's why Moggtify checks whether the song really runs at the speed you picked. If it doesn't, everything goes back to normal, and Moggtify tells you.
+
+</details>
+
+<details>
 <summary><b>How does Listen together work? Do my friends need Premium?</b></summary>
 
 <br>
@@ -239,8 +264,10 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 - **Start a lobby** in the Hub's **Together** tab, click **Copy invite link** and send it to your friends. The link opens Spotify and puts them in the lobby; whoever doesn't have Moggtify yet finds the download there. The lobby's 6-character code works too: enter it under **Join a lobby**.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The music goes on.** When the queue is empty, the lobby plays songs like the last ones, from Spotify's song radio. After a file of your own, Moggtify searches Spotify for its title to find something similar. The host can switch this off on the tab.
-- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop music and videos on the tab. MP3, M4A, OGG, WAV, FLAC, MP4, MOV and WebM work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, and on Windows MP4, MOV and M4A files up to 2 GB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
+- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop music and videos on the tab. MP3, M4A, OGG, WAV, FLAC, MP4, MOV and WebM work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, and on Windows MP4, MOV and M4A files up to 2 GB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. Files play about as loud as Spotify's songs, unless *Volume normalization* is switched off in Spotify's settings. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
 - **Videos** play right on the tab. Spotify can't play MP4, MOV and M4A files itself, so on Windows Moggtify converts them on your PC when you add them, and *Up next* shows how far it is. A song's video takes about 20 seconds with a recent graphics card, a minute or two without. The picture gets 720p at most, less if the video is long, and from 20 minutes on only the sound goes in. iPhone videos (HEVC) need the *HEVC Video Extensions* from the Microsoft Store, if your PC doesn't have them yet. Moggtify for Linux can't convert yet: a video added there plays for friends on Windows and on the web, and everyone can download it.
+- **Song quiz.** Pick one of your playlists on the tab and click **Start quiz**. Everyone hears the same seconds of a song and picks its title from four, with the mouse or the keys <kbd>1</kbd> to <kbd>4</kbd>. Everyone who's right gets points: 1000 right away, down to 500 at the last moment. After 10 songs there's a winner, and the lobby's queue goes on. Spotify's player hides the title until the answer is out. Windows itself still shows it in the taskbar and in its own media controls, so don't look there. Friends with a Moggtify older than 1.13 hear the songs but can't play along.
+- **Removed the wrong song?** Click **Undo** in the note that comes up, and it's back in its place.
 - **The host decides** whether everyone can play, pause and skip, or only the host. When somebody pauses, the others see who it was. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 - **Leaving** stops the lobby's song for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the tab says so and has a button to end that.
@@ -407,13 +434,15 @@ src/                Go application source (main.go, app.go, engine.go, catalog.g
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.js (Listen together),
                     tags.js (title, artist and cover of audio files), opus.js (writes Ogg files),
+                    loudness.js (how loud a file is), report.js ("Report a problem"),
                     convert.js + convert.html (make MP4 and M4A files playable; they run in the helper),
                     boot.js (starts an update that was loaded inside Spotify),
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, check-convert.mjs, check-wheel.mjs,
-                    check-invite.mjs (invite links), linux-e2e.sh,
+                    check-invite.mjs (invite links), check-quiz.mjs (the song quiz with several people),
+                    check-speed.mjs (Slowed & Sped up), check-loudness.mjs, check-report.mjs, linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
                     check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)
@@ -434,6 +463,7 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers 
 - [Spicetify CLI](https://github.com/spicetify/cli) (LGPL-2.1), the engine that patches Spotify. The starter-set extensions and apps (Full App Display, Lyrics Plus and friends) ship with it.
 - [Spicetify Marketplace](https://github.com/spicetify/marketplace), the store inside Spotify.
 - Both are downloaded from their official GitHub releases at install time; Moggtify doesn't redistribute them.
+- [Dial](https://github.com/eliottscherrer/dial) (MIT) showed how Spotify can play songs slower and faster. Slowed & Sped up works the same way, with code of its own.
 - Built with [go-webview2](https://github.com/jchv/go-webview2) and [go-winres](https://github.com/tc-hib/go-winres).
 
 ## License

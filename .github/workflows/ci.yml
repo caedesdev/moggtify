@@ -60,6 +60,18 @@ jobs:
       - name: Check invite links
         run: node tools/check-invite.mjs
 
+      - name: Check the song quiz
+        run: node tools/check-quiz.mjs
+
+      - name: Check Slowed & Sped up
+        run: node tools/check-speed.mjs
+
+      - name: Check how loud files play
+        run: node tools/check-loudness.mjs
+
+      - name: Check problem reports
+        run: node tools/check-report.mjs
+
       - name: Check Moggtify Web
         run: |
           go run ./src --dump-userscript dist/moggtify.user.js

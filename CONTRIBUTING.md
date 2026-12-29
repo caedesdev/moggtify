@@ -87,6 +87,8 @@ Motion: few, purposeful animations on `transform` and `opacity`, at most one con
 - `moggtify.js`: the Hub, the update notice and the update/Marketplace tabs
 - `together.js`: Listen together (the Together tab); its lobby server lives in [`together/`](together/README.md)
 - `tags.js`: title, artist and cover from an audio file (MP3, FLAC, M4A, Ogg, WAV)
+- `loudness.js`: how loud an audio file is, measured like Spotify measures songs (ITU-R BS.1770)
+- `report.js`: "Report a problem" on the Updates tab, and the short log behind it. It comes first in the bundle, so it notices when one of the others fails
 - `app/`: the custom app that gives Moggtify its own page and top-bar icon (moggtify.js hides the Marketplace's own icon there, since the Hub has it)
 - `themes.json`: the designs
 - `extensions.json` and `extensions/<id>.js`: the extras, one entry and one file each
@@ -106,6 +108,10 @@ go run ./src --dump-extension dist/moggtify.js
 - `node tools/check-convert.mjs` checks what `runtime/convert.js` does without a browser: reading MP4 files of every kind, broken ones too, and writing WebM. CI runs it. `go test -run ConvertForReal ./src` turns a small MP4 into WebM with WebView2. `convert.js` isn't part of the runtime in Spotify: it runs in the hidden window of `Moggtify.exe --convert`.
 - `node tools/check-wheel.mjs` plays mouse wheels and touchpad swipes to Wheel Volume and checks how far the volume moves. CI runs it.
 - `node tools/check-invite.mjs` opens the invite page's links (`together/src/invite.js`) the way Spotify and the web player do, and checks that `together.js` joins that lobby. CI runs it.
+- `node tools/check-quiz.mjs` plays a song quiz with several people: the real `together.js` and the real lobby rules, with a made-up Spotify and clock. It checks what everyone sees, that nobody gets to see the answer early, who gets the points, and that the lobby's songs go on afterwards. CI runs it.
+- `node tools/check-speed.mjs` runs Slowed & Sped up with a made-up Spotify and clock. It checks that the song, its position, the playlist and shuffle survive a change of speed, that a lobby always gets normal speed, and that a Spotify that doesn't go along is noticed. CI runs it. Extras with `"desktop": true` in `runtime/extensions.json` stay out of Moggtify Web.
+- `node tools/check-loudness.mjs` measures test tones and noise with `runtime/loudness.js`. CI runs it.
+- `node tools/check-report.mjs` checks what a report says about who stopped the music, and that there's nothing private in it. CI runs it. Write `console.warn("[moggtify] …", error)` for things that went wrong: those land in the report. For something worth knowing that isn't an error, there's `Moggtify.report.note("…")`. Never put a song, a name, a code or a path in either.
 - While a file plays in a lobby, `together.js` tells Spotify's player about it as a song from Local Files: it wraps `emit` of `PlayerAPI.getEvents()` and sends an `update` of its own. The preview's `mock-player.js` passes its news on the same way.
 - The bundler wraps each extra in `try/catch`, so one broken extra can't take down the others. Keep extras self-contained anyway.
 - The same runtime ships as Moggtify Web: `go run ./src --dump-userscript dist/moggtify.user.js` writes it, `node tools/check-userscript.mjs dist/moggtify.user.js` checks it, and `node tools/web-check.mjs dist/moggtify.user.js --lobby` tries it on open.spotify.com in a headless Edge or Chrome (no login; `--isolated` runs it from a userscript sandbox). On the web, `CFG.platform` is `"web"`: there is no helper, Marketplace or Spicetify extension, so keep those parts behind `WEB` checks.

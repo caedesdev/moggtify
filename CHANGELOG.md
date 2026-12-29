@@ -2,6 +2,15 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.13.0
+
+- Listen together: a **song quiz**. Everyone in the lobby hears the same seconds of a song and picks its title from four. Everyone who's right gets points, and the faster you are, the more. Start one on the Together tab with one of your playlists or your Liked Songs. Friends need this version to play along; with an older one they hear the songs.
+- Listen together: removed the wrong song? **Undo** puts it back where it was, also a whole playlist or everything after *Clear all*.
+- Listen together: your own files are now about as loud as Spotify's songs. Moggtify measures them the way Spotify does and follows *Volume normalization* in Spotify's settings.
+- New extra: **Slowed & Sped up** plays songs slower or faster, pitch included. Switch it on in the Extras tab, then use the new button in the player bar: *Slowed*, *Normal*, *Sped up*, or anything from 0.5 to 1.5 times the speed. Your playlist and what comes next stay as they are. In a lobby everything plays at normal speed, so you all hear the same. It works for songs in the desktop app, not for podcasts, videos and your own files.
+- New on the Updates tab: **Report a problem**. It collects your versions, what's switched on, the last errors and who stopped the music, and fills in the form on GitHub. No songs, no names, and nothing is sent until you send it.
+- Fixed: the main button on the Config tab was hard to read while the mouse was on it.
+
 ## 1.12.0
 
 - Listen together: **invite links**. Click **Copy invite link** in your lobby and send it to your friends. The link opens Spotify and puts them right in the lobby, without typing a code. Whoever doesn't have Moggtify yet finds the download there.

@@ -7,6 +7,8 @@ body:
       value: |
         Thanks for taking the time to report this. Quick check first: clicking **Repair** in the Moggtify app fixes most problems, especially after a Spotify update.
 
+        If Moggtify still opens inside Spotify, click **Report a problem** on its **Updates** tab instead. That opens this form with your versions and the last errors filled in.
+
   - type: input
     id: windows
     attributes:

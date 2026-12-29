@@ -48,7 +48,7 @@
       getProgress: () => data.positionAsOfTimestamp, getDuration: () => data.item.duration.milliseconds,
       isPlaying: () => !data.isPaused,
     },
-    Platform: { History: { push(p) { navigate(p); }, replace(p) { navigate(p); }, goBack() { navigate("/"); }, listen(fn) { followers.push(fn); return () => followers.splice(followers.indexOf(fn), 1); }, location: { pathname: linked ? "/moggtify/join/" + linked : "/" } } },
+    Platform: { version: "1.2.92.449", PlatformData: { os_name: "windows", os_version: "10.0.26100" }, History: { push(p) { navigate(p); }, replace(p) { navigate(p); }, goBack() { navigate("/"); }, listen(fn) { followers.push(fn); return () => followers.splice(followers.indexOf(fn), 1); }, location: { pathname: linked ? "/moggtify/join/" + linked : "/" } } },
     Config: { version: "2.42.0", custom_apps: ["marketplace", "lyrics-plus", "moggtify"], extensions: ["moggtify.js"] },
     showNotification(t) { console.log("[mock] notification", t); },
     PopupModal: { display() {}, hide() {} },

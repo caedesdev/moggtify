@@ -2,7 +2,7 @@
 //   npx wrangler dev --port 8787        (in another terminal)
 //   node scripts/e2e.mjs ws://127.0.0.1:8787
 // Several fake listeners create, invite, join, queue, pause, find similar
-// songs, pass a file on, get kicked and leave.
+// songs, take a removal back, play a quiz, pass a file on, get kicked and leave.
 import assert from "node:assert/strict";
 import { makePiece, readPiece } from "../src/room.js";
 
@@ -32,7 +32,7 @@ function client(path, name, k) {
     get closed() { return closed; },
     opened: new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); }),
     send(msg) { ws.send(JSON.stringify(msg)); },
-    hello() { c.send({ type: "hello", key: k, name, v: 3 }); },
+    hello() { c.send({ type: "hello", key: k, name, v: 4 }); },
     piece(head, bytes) { ws.send(makePiece(head, new Uint8Array(bytes))); },
     // Next message matching fn (by type when fn is a string).
     next(fn, ms = 4000) {
@@ -167,7 +167,7 @@ assert.equal(moved.play.paused, false);
 ok("a finished song moves on by itself (server timer)");
 
 // Nothing left to play: the host is asked for similar songs, and the lobby goes on with them.
-assert.equal(health.protocol, 3);
+assert.equal(health.protocol, 4);
 assert.ok(health.features.includes("autoplay"));
 A.send({ type: "clear" });
 A.send({ type: "play", track: track(20, 2500) });
@@ -195,6 +195,41 @@ const again = await A.state((s) => s.ask && s.seq > quiet.seq);
 A.send({ type: "suggest", id: again.ask.id, tracks: [track(40), track(41), track(42), track(43)] });
 await B2.state((s) => s.now && s.now.uri === track(40).uri);
 ok("the host switches it off and on again");
+
+// Something removed by mistake comes back to its place.
+assert.ok(health.features.includes("undo"));
+A.send({ type: "add", tracks: [track(50), track(51), track(52)] });
+const full = await A.state((s) => s.lists && s.queue.some((t) => t.uri === track(52).uri));
+const fifties = (s) => s.queue.map((t) => t.name).filter((n) => /^Song 5\d$/.test(n));
+const out = full.queue.find((t) => t.uri === track(51).uri).qid;
+A.send({ type: "remove", qid: out });
+const taken = await A.next((m) => m.type === "removed" && m.qid === out);
+assert.equal(taken.count, 1);
+const without = await B2.state((s) => s.lists && s.seq > full.seq);
+assert.deepEqual(fifties(without), ["Song 50", "Song 52"]);
+B2.send({ type: "undo", id: taken.id }); // wasn't Bob's
+assert.equal((await B2.next("error")).code, "gone");
+A.send({ type: "undo", id: taken.id });
+assert.deepEqual(fifties(await B2.state((s) => s.lists && s.seq > without.seq)), ["Song 50", "Song 51", "Song 52"]);
+ok("a removed song comes back to its place");
+
+// A song quiz: what listeners get doesn't tell the answer until it's out.
+assert.ok(health.features.includes("quiz"));
+A.send({ type: "quiz", name: "E2E", tracks: [60, 61, 62, 63, 64].map((n) => track(n)) });
+const q1 = await B2.state((s) => s.quiz && s.quiz.phase === "ready");
+assert.deepEqual([q1.now.name, q1.play.paused, q1.quiz.answers], ["Song quiz", true, []]);
+const q2 = await B2.state((s) => s.quiz && s.quiz.phase === "guess", 6000);
+assert.deepEqual([q2.now.name, q2.play.paused, q2.quiz.answers.length, q2.quiz.right], ["Song quiz", false, 4, -1]);
+const right = q2.quiz.answers.findIndex((a) => q2.now.uri === track(Number(a.name.slice(5))).uri);
+A.send({ type: "pick", quiz: q2.quiz.id, round: 1, i: right });
+B2.send({ type: "pick", quiz: q2.quiz.id, round: 1, i: (right + 1) % 4 });
+const q3 = await B2.state((s) => s.quiz && s.quiz.phase === "reveal");
+assert.deepEqual([q3.quiz.right, q3.quiz.scores[wa.you] > 900, q3.quiz.scores[wb.you]], [right, true, 0]);
+assert.equal(q3.now.name, q2.quiz.answers[right].name);
+A.send({ type: "quiz-end" });
+const q4 = await B2.state((s) => s.quiz && s.quiz.phase === "done");
+assert.equal(q4.now.uri, q3.now.uri);
+ok("a song quiz: everyone hears it, the right answer gets the points");
 
 // Alice plays her own file: it waits until Bob has it, then starts for both.
 assert.ok(health.features.includes("files"));

@@ -13,6 +13,11 @@
 // When nobody picked anything more, the lobby goes on with similar songs. The
 // server knows nothing about music: it asks one of the listeners, whose
 // Moggtify finds them in Spotify (see plan()).
+//
+// A lobby can also play a song quiz (quiz.js): then the quiz says which song
+// is on, and the lobby's own songs go on after it.
+
+import { QUIZ, makeRounds, pointsFor, publicQuiz } from "./quiz.js";
 
 export const LIMITS = {
   members: 20,
@@ -32,12 +37,16 @@ export const LIMITS = {
   autoLow: 3,            // with fewer songs left than this, more are looked for
   played: 80,            // the last songs, which don't come again as similar ones
   askMs: 20_000,         // how long a listener may look for similar songs
+  undoMs: 15_000,        // removed songs can come back this long
+  undos: 8,              // …and so many removals are remembered
 };
 
-// Version 2 listeners can play files, version 3 finds similar songs.
-export const PROTOCOL = 3;
+// Version 2 listeners can play files, version 3 finds similar songs, version 4
+// plays along in a quiz.
+export const PROTOCOL = 4;
 const PLAYS_FILES = 2;
 const FINDS_SONGS = 3;
+const PLAYS_QUIZ = 4;
 
 export const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 export const CODE_LEN = 6;
@@ -82,6 +91,7 @@ export const isFileUri = (v) => typeof v === "string" && FILE_URI.test(v);
 export const fileIdOf = (uri) => (isFileUri(uri) ? FILE_URI.exec(uri)[1] : "");
 
 // A Spotify song, or (where files are allowed) a listener's audio file.
+const NO_NAME = "Unknown song";
 export function cleanTrack(t, files = false) {
   if (!t || typeof t !== "object") return null;
   const file = files && isFileUri(t.uri);
@@ -89,7 +99,7 @@ export function cleanTrack(t, files = false) {
   const d = Number(t.duration);
   const out = {
     uri: t.uri,
-    name: cleanText(t.name, LIMITS.text) || (file ? "Audio file" : "Unknown song"),
+    name: cleanText(t.name, LIMITS.text) || (file ? "Audio file" : NO_NAME),
     artists: cleanText(t.artists, LIMITS.text),
     image: file ? "" : cleanImage(t.image),
     duration: Number.isFinite(d) && d >= 1000 && d < LIMITS.maxDuration ? Math.round(d) : 0,
@@ -140,6 +150,8 @@ export function createRoom(code, now) {
     history: [],
     played: [],         // ids of the last songs
     groups: {},         // a playlist or album added in one go: id -> { id, name, image, uri, by }; its songs carry g: id
+    quiz: null,         // the song quiz that's on: { id, by, name, rounds, at, phase, began, until, picks, scores }
+    undo: [],           // what was just removed, see keepRemoved()
   };
 }
 
@@ -262,7 +274,7 @@ function dropAuto(room) {
 // to ask again. Runs after every change; true when it changed something itself.
 function plan(room, now) {
   const auto = autoOf(room), ask = room.ask || null;
-  if (!autoplays(room) || upNext(room).length + auto.length >= LIMITS.autoLow) {
+  if (quizOn(room) || !autoplays(room) || upNext(room).length + auto.length >= LIMITS.autoLow) {
     room.ask = null;
     return !!ask;
   }
@@ -299,6 +311,96 @@ function pickHost(room) {
   room.host = ((byAge.find((m) => m.online) || byAge[0]) || {}).id || "";
 }
 
+/* ---- the song quiz ---- */
+
+const quizOn = (room) => !!room.quiz && room.quiz.phase !== "done";
+const guessing = (room) => !!room.quiz && (room.quiz.phase === "ready" || room.quiz.phase === "guess");
+const players = (room) => room.members.filter((m) => m.online && (m.v || 1) >= PLAYS_QUIZ);
+
+// The quiz's song number `at`: paused at first, so everyone has it loaded
+// when the guessing starts. Quiz songs aren't songs to go back to.
+function quizSong(room, at, now) {
+  const q = room.quiz, r = q.rounds[at];
+  startTrack(room, { ...r.track, qid: room.nextQid++, by: q.by }, now, { history: at === 0 });
+  setPlay(room, now, true, r.start);
+  Object.assign(q, { at, phase: "ready", began: now, until: now + QUIZ.readyMs, picks: {} });
+  for (const m of players(room)) if (!has(q.scores, m.id)) q.scores[m.id] = 0;
+}
+
+// On to the next phase.
+function stepQuiz(room, now) {
+  const q = room.quiz;
+  if (q.phase === "ready") {
+    setPlay(room, now, false, room.play.pos);
+    Object.assign(q, { phase: "guess", began: now, until: now + QUIZ.guessMs });
+  } else if (q.phase === "guess") {
+    for (const [id, p] of Object.entries(q.picks)) q.scores[id] = (q.scores[id] || 0) + p.points;
+    Object.assign(q, { phase: "reveal", began: now, until: now + QUIZ.revealMs });
+  } else if (q.phase === "reveal" && q.at + 1 < q.rounds.length) quizSong(room, q.at + 1, now);
+  else endQuiz(room, now);
+}
+
+// Nobody has to sit out the time once everyone has picked something.
+function checkQuiz(room, now) {
+  const q = room.quiz, all = players(room);
+  if (q && q.phase === "guess" && all.length && all.every((m) => has(q.picks, m.id))) stepQuiz(room, now);
+}
+
+// The song that's on plays on, then it's the queue's turn again. Without a
+// single point there's no result to show.
+function endQuiz(room, now) {
+  const q = room.quiz;
+  if (quizOn(room) && room.play.paused) setPlay(room, now, false, room.play.pos);
+  room.quiz = quizOn(room) && Object.values(q.scores).some((p) => p > 0)
+    ? { ...q, rounds: [], phase: "done", began: now, until: now + QUIZ.resultMs, picks: {} } : null;
+}
+
+/* ---- taking back a removal ---- */
+
+const listsOf = (room) => ({ queue: room.queue.slice(), context: room.context && { ...room.context, tracks: room.context.tracks.slice() }, groups: { ...groupsOf(room) } });
+const qids = (list) => list.map((t) => t.qid);
+
+// Remembers what somebody removed, and in which order everything was, so it
+// can go back to its place even if the queue has moved on by then.
+function keepRemoved(room, was, by, now) {
+  const here = new Set(qids([...upNext(room), ...(room.now ? [room.now] : [])]));
+  const gone = (list) => list.filter((t) => !here.has(t.qid));
+  const queue = gone(was.queue), context = was.context && { ...was.context, order: qids(was.context.tracks), tracks: gone(was.context.tracks) };
+  const count = queue.length + (context ? context.tracks.length : 0);
+  if (!count) return null;
+  const u = { id: room.nextQid++, by, until: now + LIMITS.undoMs, queue, order: qids(was.queue), context, groups: was.groups };
+  room.undo = [...(room.undo || []), u].slice(-LIMITS.undos);
+  return { id: u.id, count };
+}
+
+// Every song goes behind the closest one that was before it and is still
+// there. If all of those have played by now, it's next.
+function putBack(list, order, songs) {
+  for (const t of songs) {
+    const before = order.slice(0, order.indexOf(t.qid));
+    let at = -1;
+    while (at < 0 && before.length) { const q = before.pop(); at = list.findIndex((x) => x.qid === q); }
+    list.splice(at + 1, 0, t);
+  }
+}
+
+function undoRemoval(room, u) {
+  // A file can't come back once its owner has left.
+  const still = (t) => !isFileUri(t.uri) || room.members.some((m) => m.id === t.by);
+  const songs = u.queue.filter(still), space = Math.max(0, LIMITS.queue - room.queue.length);
+  if (songs.length && !space) return err("queue_full");
+  const back = songs.slice(0, space);
+  putBack(room.queue, u.order, back);
+  for (const t of back) if (t.g != null && !groupsOf(room)[t.g] && u.groups[t.g]) room.groups[t.g] = u.groups[t.g];
+  if (u.context) {
+    const { order, tracks, ...from } = u.context, rest = tracks.filter(still);
+    if (rest.length && !room.context) room.context = { ...from, tracks: [] };
+    // Another list may have taken its place: that one stays as it is.
+    if (rest.length && room.context.uri === from.uri && room.context.name === from.name) putBack(room.context.tracks, order, rest);
+  }
+  return null;
+}
+
 // Someone leaves for good: their files can't be played any more, so they
 // leave the lobby with them.
 function removeMember(room, id, now) {
@@ -315,6 +417,8 @@ function removeMember(room, id, now) {
   room.history = room.history.filter((t) => !theirs(t));
   if (theirs(room.now)) { room.now = null; advance(room, now); }
   checkWait(room, now);
+  if (room.quiz) { delete room.quiz.scores[id]; delete room.quiz.picks[id]; }
+  checkQuiz(room, now);
   return true;
 }
 
@@ -351,6 +455,7 @@ export function setOffline(room, id, now) {
   m.online = false;
   m.offlineAt = now;
   checkWait(room, now); // nobody waits for someone who's gone
+  checkQuiz(room, now);
   plan(room, now);
   room.seq++;
   return true;
@@ -365,6 +470,9 @@ export function apply(room, memberId, msg, now) {
   const isHost = room.host === me.id;
   const control = isHost || room.settings.guestsControl;
   const out = { changed: true, lists: false };
+  // A quiz plays its own songs: until it's over nobody else changes what's on.
+  if (quizOn(room) && /^(play|pause|resume|seek|prev)$/.test(msg.type)) return err(control ? "quiz" : "not_allowed");
+  const was = msg.type === "remove" || msg.type === "clear" ? listsOf(room) : null;
 
   switch (msg.type) {
     case "add": {
@@ -432,6 +540,16 @@ export function apply(room, memberId, msg, now) {
       out.lists = true;
       break;
     }
+    case "undo": { // what you just removed comes back
+      const u = (room.undo || []).find((x) => x.id === msg.id && x.by === me.id && now < x.until);
+      if (!u) return err("gone");
+      const no = undoRemoval(room, u);
+      if (no) return no;
+      room.undo = room.undo.filter((x) => x !== u);
+      if (!room.now) advance(room, now); // the songs ran out in the meantime
+      out.lists = true;
+      break;
+    }
     case "play": { // a queued song, or a new one (with the songs after it)
       if (!control) return err("not_allowed");
       let track;
@@ -493,6 +611,11 @@ export function apply(room, memberId, msg, now) {
     }
     case "next": {
       if (!control) return err("not_allowed");
+      if (quizOn(room)) { // everyone has seen the answer: on with the next song
+        if (room.quiz.phase !== "reveal") return err("quiz");
+        stepQuiz(room, now);
+        break;
+      }
       if (!room.now && !room.queue.length && !room.context && !autoOf(room).length) { out.changed = false; break; }
       advance(room, now);
       out.lists = true;
@@ -534,6 +657,31 @@ export function apply(room, memberId, msg, now) {
       room.askedFor = roundOf(room);
       if (!room.now) advance(room, now); // the songs had run out already
       out.lists = true;
+      break;
+    }
+    case "quiz": { // starts a quiz with the songs of a list
+      if (!control) return err("not_allowed");
+      if (quizOn(room)) return err("quiz");
+      const songs = (Array.isArray(msg.tracks) ? msg.tracks : []).slice(0, QUIZ.pool).map((t) => cleanTrack(t)).filter((t) => t && t.name !== NO_NAME);
+      const rounds = makeRounds(songs);
+      if (!rounds.length) return err("quiz_songs");
+      room.quiz = { id: room.nextQid++, by: me.id, name: cleanText(msg.name, LIMITS.text), rounds, at: 0, scores: {} };
+      quizSong(room, 0, now);
+      break;
+    }
+    case "pick": { // an answer: the first one counts
+      const q = room.quiz;
+      if (!q || q.phase !== "guess" || q.id !== msg.quiz || q.at + 1 !== msg.round || has(q.picks, me.id)) { out.changed = false; break; }
+      const i = Number(msg.i), r = q.rounds[q.at];
+      if (!Number.isInteger(i) || i < 0 || i >= r.answers.length) return err("bad_request");
+      q.picks[me.id] = { i, points: i === r.right ? pointsFor(now - q.began) : 0 };
+      checkQuiz(room, now);
+      break;
+    }
+    case "quiz-end": {
+      if (!control) return err("not_allowed");
+      if (!room.quiz) { out.changed = false; break; }
+      endQuiz(room, now);
       break;
     }
     case "setting": {
@@ -578,8 +726,10 @@ export function apply(room, memberId, msg, now) {
     default:
       return err("unknown");
   }
+  if (was) out.removed = keepRemoved(room, was, me.id, now);
   if (out.lists) pruneGroups(room);
   if (out.changed) {
+    dropUndos(room, now);
     plan(room, now);
     room.seq++;
     touch(room, now);
@@ -587,12 +737,18 @@ export function apply(room, memberId, msg, now) {
   return out;
 }
 
+function dropUndos(room, now) {
+  if (room.undo && room.undo.length) room.undo = room.undo.filter((u) => now < u.until);
+}
+
 // Timers: a finished song moves on, offline members past their grace time
 // leave, and an empty or forgotten lobby is done.
 export function tick(room, now) {
   const out = { changed: false, lists: false, dead: false };
+  dropUndos(room, now);
   if (room.wait && checkWait(room, now)) out.changed = true;
-  if (room.now && !room.play.paused && room.now.duration && room.play.pos + (now - room.play.at) >= room.now.duration - 50) {
+  if (room.quiz && now >= room.quiz.until) { stepQuiz(room, now); out.changed = true; }
+  if (!quizOn(room) && room.now && !room.play.paused && room.now.duration && room.play.pos + (now - room.play.at) >= room.now.duration - 50) {
     advance(room, now);
     pruneGroups(room);
     out.changed = out.lists = true;
@@ -612,7 +768,8 @@ export function tick(room, now) {
 // When tick() needs to run next.
 export function nextWake(room, now) {
   const t = [room.touched + LIMITS.idleMs];
-  if (room.now && !room.play.paused && room.now.duration) t.push(room.play.at + (room.now.duration - room.play.pos) + 150);
+  if (!quizOn(room) && room.now && !room.play.paused && room.now.duration) t.push(room.play.at + (room.now.duration - room.play.pos) + 150);
+  if (room.quiz) t.push(room.quiz.until + 5);
   if (room.wait) t.push(room.wait.until + 20);
   if (room.ask) t.push(room.ask.until + 20);
   for (const m of room.members) if (!m.online) t.push((m.offlineAt || now) + LIMITS.graceMs + 50);
@@ -680,13 +837,16 @@ export function publicState(room, lists) {
     code: room.code,
     seq: room.seq,
     host: room.host,
-    members: room.members.map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, online: m.online })),
+    // "old": their Moggtify is from before the quiz, they only hear the songs.
+    members: room.members.map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, online: m.online, ...((m.v || 1) < PLAYS_QUIZ ? { old: true } : null) })),
     settings: { ...room.settings },
-    now: room.now,
+    // Which song it is, is what a quiz asks. (Listeners need its link to play it.)
+    now: guessing(room) ? { ...room.now, name: "Song quiz", artists: "Which song is this?", image: "" } : room.now,
     play: { ...room.play },
     wait: room.wait ? { qid: room.wait.qid, until: room.wait.until, ready: room.wait.ready.slice() } : null,
     ask: room.ask ? { id: room.ask.id, to: room.ask.to, seeds: room.ask.seeds } : null,
     history: room.history.length,
+    quiz: publicQuiz(room.quiz),
     lists: !!lists,
   };
   if (lists) {

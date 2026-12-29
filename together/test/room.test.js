@@ -689,3 +689,120 @@ test("autoplay: the host can switch it off; lobbies from an older server have it
   apply(old, m, { type: "suggest", id: old.ask.id, tracks: similar(50, 3) }, t0 + 200);
   assert.deepEqual(publicState(old, true).auto.map((t) => t.name), ["Song 50", "Song 51", "Song 52"]);
 });
+
+const listed = (room) => [room.queue.map((t) => t.name.slice(5)).join(" "), room.context ? room.context.tracks.map((t) => t.name.slice(5)).join(" ") : null];
+
+test("undo: a removed song goes back to its place, also when the queue has moved on", () => {
+  const { room, a, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1), track(2), track(3), track(4), track(5)] }, t0);
+  const gone = apply(room, a, { type: "remove", qid: room.queue[2].qid }, t0 + 1000).removed; // song 4
+  assert.equal(gone.count, 1);
+  assert.deepEqual(listed(room), ["2 3 5", null]);
+  assert.equal(apply(room, a, { type: "undo", id: gone.id }, t0 + 2000).error, undefined);
+  assert.deepEqual(listed(room), ["2 3 4 5", null]);
+  assert.equal(apply(room, a, { type: "undo", id: gone.id }, t0 + 2100).error, "gone"); // once
+
+  const again = apply(room, a, { type: "remove", qid: room.queue[1].qid }, t0 + 3000).removed; // song 3
+  apply(room, a, { type: "next" }, t0 + 4000); // the one before it plays now
+  apply(room, a, { type: "add", tracks: [track(6)] }, t0 + 5000);
+  apply(room, a, { type: "undo", id: again.id }, t0 + 6000);
+  assert.deepEqual(listed(room), ["3 4 5 6", null]);
+});
+
+test("undo: several removals, each on its own", () => {
+  const { room, a, b, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1), track(2), track(3), track(4), track(5)] }, t0);
+  const [two, three, four] = room.queue.map((t) => t.qid);
+  const x = apply(room, a, { type: "remove", qid: four }, t0).removed;
+  const y = apply(room, b, { type: "remove", qid: three }, t0).removed;
+  const z = apply(room, a, { type: "remove", qid: two }, t0).removed;
+  assert.deepEqual(listed(room), ["5", null]);
+  assert.equal(apply(room, a, { type: "undo", id: y.id }, t0).error, "gone"); // that's Bob's
+  apply(room, a, { type: "undo", id: x.id }, t0);
+  apply(room, a, { type: "undo", id: z.id }, t0);
+  apply(room, b, { type: "undo", id: y.id }, t0);
+  assert.deepEqual(listed(room), ["2 3 4 5", null]);
+});
+
+test("undo: a whole playlist comes back as one", () => {
+  const { room, a, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1), track(2)] }, t0);
+  apply(room, a, { type: "add", tracks: [track(3), track(4)], from: { name: "Mix" } }, t0);
+  apply(room, a, { type: "add", tracks: [track(5)] }, t0);
+  const g = room.queue[1].g;
+  const gone = apply(room, a, { type: "remove", g }, t0 + 100).removed;
+  assert.equal(gone.count, 2);
+  assert.deepEqual(room.groups, {});
+  apply(room, a, { type: "undo", id: gone.id }, t0 + 200);
+  assert.deepEqual(listed(room), ["2 3 4 5", null]);
+  assert.equal(room.groups[g].name, "Mix");
+});
+
+test("undo: everything that was cleared, in front of what came since", () => {
+  const { room, a, t0 } = lobby();
+  apply(room, a, { type: "play", track: track(1), context: { name: "List", uri: "spotify:playlist:x", tracks: [track(8), track(9)] } }, t0);
+  apply(room, a, { type: "add", tracks: [track(2), track(3)] }, t0);
+  const gone = apply(room, a, { type: "clear" }, t0 + 100).removed;
+  assert.equal(gone.count, 4);
+  assert.deepEqual(listed(room), ["", null]);
+  apply(room, a, { type: "add", tracks: [track(4)] }, t0 + 200);
+  apply(room, a, { type: "undo", id: gone.id }, t0 + 300);
+  assert.deepEqual(listed(room), ["2 3 4", "8 9"]);
+  assert.equal(room.context.name, "List");
+  assert.equal("order" in room.context, false);
+
+  // Another list is on by now: that one stays.
+  const more = apply(room, a, { type: "clear" }, t0 + 400).removed;
+  apply(room, a, { type: "play", track: track(5), context: { name: "Other", tracks: [track(6)] } }, t0 + 500);
+  apply(room, a, { type: "undo", id: more.id }, t0 + 600);
+  assert.deepEqual(listed(room), ["2 3 4", "6"]);
+});
+
+test("undo: a song from the list after the queue, even its last one", () => {
+  const { room, a, t0 } = lobby();
+  apply(room, a, { type: "play", track: track(1), context: { name: "List", tracks: [track(8), track(9)] } }, t0);
+  const x = apply(room, a, { type: "remove", qid: room.context.tracks[0].qid }, t0).removed;
+  const y = apply(room, a, { type: "remove", qid: room.context.tracks[0].qid }, t0).removed;
+  assert.equal(room.context, null);
+  apply(room, a, { type: "undo", id: y.id }, t0);
+  apply(room, a, { type: "undo", id: x.id }, t0);
+  assert.deepEqual(listed(room), ["", "8 9"]);
+});
+
+test("undo: not for long, not into a full queue, not for files whose owner left", () => {
+  const { room, a, b, t0 } = lobby();
+  apply(room, a, { type: "add", tracks: [track(1), track(2), track(3)] }, t0);
+  let gone = apply(room, a, { type: "remove", qid: room.queue[0].qid }, t0).removed;
+  assert.equal(apply(room, a, { type: "undo", id: gone.id }, t0 + LIMITS.undoMs).error, "gone");
+  tick(room, t0 + LIMITS.undoMs);
+  assert.deepEqual(room.undo, []);
+
+  gone = apply(room, a, { type: "clear" }, t0 + 20_000).removed;
+  apply(room, a, { type: "add", tracks: Array.from({ length: LIMITS.queue }, (_, i) => track(i + 100)) }, t0 + 20_100);
+  assert.equal(apply(room, a, { type: "undo", id: gone.id }, t0 + 20_200).error, "queue_full");
+  apply(room, a, { type: "remove", qid: room.queue[5].qid }, t0 + 20_300);
+  assert.equal(apply(room, a, { type: "undo", id: gone.id }, t0 + 20_400).error, undefined); // it hasn't gone anywhere
+  assert.equal(room.queue[0].name, "Song 3");
+
+  apply(room, b, { type: "add", tracks: [{ uri: "moggtify:file:abcdefghijkl", name: "Mine", size: 1000, duration: 5000 }] }, t0 + 21_000);
+  apply(room, a, { type: "clear" }, t0 + 21_000);
+  apply(room, b, { type: "add", tracks: [{ uri: "moggtify:file:abcdefghijkl", name: "Mine", size: 1000, duration: 5000 }, track(7)] }, t0 + 21_100);
+  gone = apply(room, a, { type: "clear" }, t0 + 21_200).removed;
+  assert.equal(gone.count, 2);
+  apply(room, b, { type: "leave" }, t0 + 21_300);
+  apply(room, a, { type: "undo", id: gone.id }, t0 + 21_400);
+  assert.deepEqual(room.queue.map((t) => t.name), ["Song 7"]);
+});
+
+test("undo: what was removed isn't told to anyone, and an empty lobby goes on with it", () => {
+  const { room, a, t0 } = lobby();
+  apply(room, a, { type: "setting", key: "autoplay", value: false }, t0);
+  apply(room, a, { type: "add", tracks: [track(1), track(2)] }, t0);
+  const gone = apply(room, a, { type: "remove", qid: room.queue[0].qid }, t0).removed;
+  assert.equal(JSON.stringify(publicState(room, true)).includes("Song 2"), false);
+  apply(room, a, { type: "next" }, t0 + 1000);
+  assert.equal(room.now, null);
+  apply(room, a, { type: "undo", id: gone.id }, t0 + 2000);
+  assert.equal(room.now.name, "Song 2");
+  assert.equal(room.queue.length, 0);
+});

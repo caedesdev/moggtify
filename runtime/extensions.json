@@ -41,5 +41,13 @@
     "description": "Hides upgrade banners, download prompts and other upsell buttons.",
     "icon": "broom",
     "default": false
+  },
+  {
+    "id": "speed",
+    "name": "Slowed & Sped up",
+    "description": "Plays songs slower or faster, pitch included. The button is in the player bar.",
+    "icon": "speed",
+    "desktop": true,
+    "default": false
   }
 ]

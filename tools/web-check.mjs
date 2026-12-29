@@ -89,9 +89,11 @@ async function run() {
   await ev(`(() => { const b = document.getElementById("onetrust-reject-all-handler"); if (b) b.click(); })()`); // cookie banner: reject all
   await sleep(600);
   const f = await ev(`(() => { const S = window.Spicetify, b = document.querySelector(".mogg-web-btn");
-    return { player: !!(S && S.Platform.PlayerAPI), history: !!(S && S.Platform.History), gql: S ? Object.keys(S.GraphQL.Definitions).length : 0,
+    const lists = S && S.Platform.RootlistAPI;
+    return { player: !!(S && S.Platform.PlayerAPI), history: !!(S && S.Platform.History), lists: !!lists && typeof lists.getContents === "function", gql: S ? Object.keys(S.GraphQL.Definitions).length : 0,
       button: b ? (b.classList.contains("floating") ? "floating" : "top bar") : "" }; })()`);
   ok(f.player && f.history, "Spotify's player and history found");
+  ok(f.lists, "Spotify's playlists found");
   ok(f.gql > 0, "GraphQL queries found", String(f.gql));
   ok(f.button === "top bar", "Moggtify button in the top bar", f.button || "missing");
   await shot("1-home");

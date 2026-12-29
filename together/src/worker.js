@@ -20,7 +20,7 @@ import {
   publicState, readPiece, relayHead, setOffline, tick,
 } from "./room.js";
 
-const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files", "autoplay", "invites"] };
+const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files", "autoplay", "invites", "quiz", "undo"] };
 const MAX_MESSAGE = 64 * 1024;
 const FILE_BYTES_PER_HOUR = 4 * 1024 ** 3; // passed on per lobby, all listeners together
 
@@ -269,6 +269,7 @@ export class Lobby extends DurableObject {
     }
     if (!this.room.members.length) { await this.destroy("empty"); return; }
     if (r.added != null) this.send(ws, { type: "added", count: r.added, dropped: r.dropped || 0 });
+    if (r.removed) this.send(ws, { type: "removed", ...r.removed, qid: msg.qid, g: msg.g }); // can be undone for a moment
     if (r.changed) {
       await this.save(r.lists);
       this.broadcast(r.lists);

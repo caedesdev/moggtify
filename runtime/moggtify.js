@@ -162,6 +162,7 @@
     info: P(`<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.2"/><circle cx="12" cy="7.9" r="1.1" ${DOT}/>`),
     external: P('<path d="M13.5 4.5h6v6M19.5 4.5 11 13"/><path d="M18 14.5v3.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 18V8a1.5 1.5 0 0 1 1.5-1.5H10"/>'),
     wrench: P('<path d="M14.7 6.3a4 4 0 0 0 5 5L21 12.6a6 6 0 0 1-7.6 1.2L7 20.2a2 2 0 0 1-2.8-2.8l6.4-6.4A6 6 0 0 1 11.8 3.4l1.3 1.3a4 4 0 0 0 1.6 1.6z"/>'),
+    flag: P('<path d="M6 20.5v-16h11.6l-2.4 4.1 2.4 4.1H6"/>'),
     studio: P('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
     copy: P('<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>'),
     dice: P(`<rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r="1.2" ${DOT}/><circle cx="15" cy="15" r="1.2" ${DOT}/><circle cx="15" cy="9" r="1.2" ${DOT}/><circle cx="9" cy="15" r="1.2" ${DOT}/>`),
@@ -184,6 +185,7 @@
     spark: P('<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/>'),
     layers: P('<path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5" opacity=".5"/>'),
     volume: P('<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>'),
+    speed: P(`<path d="M5 18.5a9 9 0 1 1 14 0"/><path d="M12 13l4-4.6"/><circle cx="12" cy="13" r="1.4" ${DOT}/>`),
     broom: P('<path d="M14.5 3.5 20.5 9.5M12 6l6 6M10.5 7.5l6 6-3.5 7-9.5-9.5z"/><path d="m7 15 2 2"/>'),
     update: P('<path d="M12 4v10.5M7.5 10l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>', 'stroke-width="2.1"'),
     refresh: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>', 'stroke-width="2.1"'),
@@ -1005,19 +1007,23 @@
   /* Toast                                                               */
   /* ------------------------------------------------------------------ */
 
+  // With an action ({ label, run }) it gets a button. Gives back how to close it.
   let toastWrap = null;
-  function toast(message, ms = 2400) {
-    const S = spice();
-    if (S && typeof S.showNotification === "function" && tryCall(() => S.showNotification(String(message), false, ms))) return;
-    if (!document.body) return;
+  function toast(message, ms = 2400, action = null) {
+    const S = spice(), none = () => {};
+    if (!action && S && typeof S.showNotification === "function" && tryCall(() => S.showNotification(String(message), false, ms))) return none;
+    if (!document.body) return none;
     if (!toastWrap || !toastWrap.isConnected) {
       setStyle("toast", TOAST_CSS);
       toastWrap = el("div", { class: "mogg-ui mogg-toast-wrap", role: "status", "aria-live": "polite" });
       document.body.appendChild(toastWrap);
     }
-    const t = el("div", { class: "mogg-toast" }, String(message));
+    const t = el("div", { class: "mogg-toast" + (action ? " act" : "") }, el("span", null, String(message)),
+      action && el("button", { type: "button", onclick: () => { close(); action.run(); } }, action.label));
+    const close = () => { clearTimeout(timer); t.classList.add("out"); setTimeout(() => t.remove(), 220); };
+    const timer = setTimeout(close, ms);
     toastWrap.appendChild(t);
-    setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 220); }, ms);
+    return close;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2068,6 +2074,7 @@
   function renderUpdatesTab() {
     const box = el("div");
     const S = spice();
+    const report = M.report ? M.report.card() : null; // stays open when the rest is drawn again
     const fact = (label, ...value) => el("div", { class: "mogg-fact" }, el("dt", null, label), el("dd", null, ...value));
     const link = (href, text) => el("a", { class: "mogg-link", href, target: "_blank", rel: "noopener noreferrer" }, text, el("span", { class: "i", html: ICONS.external }));
     const ago = (ms) => {
@@ -2123,11 +2130,11 @@
           fact("Last check", ago(i.checked)),
           WEB ? null : fact("Shortcut", el("kbd", null, "Ctrl"), el("kbd", null, "Shift"), el("kbd", null, "M")), // browsers keep Ctrl+Shift+M
           fact("Source", REPO ? link(REPO, REPO.replace(/^https:\/\/(www\.)?/, "")) : "Open source")),
-        WEB ? el("div", { class: "mogg-help" },
+        WEB ? el("div", { class: "mogg-help" }, report,
           el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.trash }),
             el("div", { class: "txt" }, el("div", { class: "nm" }, "Want plain Spotify back?"),
               el("div", { class: "ds" }, "Switch Moggtify off in your userscript manager and reload the page.")))) :
-        el("div", { class: "mogg-help" },
+        el("div", { class: "mogg-help" }, report,
           el("div", { class: "mogg-card" }, el("span", { class: "mogg-ico", html: ICONS.wrench }),
             el("div", { class: "txt" }, el("div", { class: "nm" }, "Moggtify gone after a Spotify update?"),
               el("div", { class: "ds" }, "It comes back on its own within a minute. If not, open the Moggtify app and click ", el("b", null, "Repair"), "."))),
@@ -2790,7 +2797,7 @@ opacity:0;transform:translateY(14px) scale(.985);transition:opacity .24s var(--m
 .mogg-cfg-sec{margin-top:26px;padding-top:4px;border-top:1px solid var(--mh-line)}
 .mogg-cfg-btns{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}
 .mogg-btn.mogg-cfg-main{background:var(--mh-text);color:var(--mh-frame,#121212)}
-.mogg-btn.mogg-cfg-main:hover{filter:brightness(.92)}
+.mogg-btn.mogg-cfg-main:hover{background:var(--mh-text);filter:brightness(.92)}
 .mogg-btn.mogg-cfg-part{background:rgba(var(--mh-accent-rgb),.16);color:var(--mh-text);box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.35)}
 .mogg-btn.mogg-cfg-part:hover{background:rgba(var(--mh-accent-rgb),.26)}
 .mogg-cfg-link{all:unset;cursor:pointer;margin-left:6px;font-size:13px;font-weight:700;color:var(--mh-sub);text-decoration:underline;text-underline-offset:3px}
@@ -2992,7 +2999,7 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
 .mogg-link .i{display:grid;place-items:center;flex:none;width:13px;height:13px}
 .mogg-link svg{width:13px;height:13px}
 .mogg-help{display:grid;gap:8px;margin-top:8px}
-.mogg-fine{margin-top:22px;font-size:12.5px;color:var(--mh-sub)}
+.mogg-hubview .mogg-fine{margin-top:22px;font-size:12.5px;color:var(--mh-sub)}
 .mogg-fine .mogg-link{color:var(--mh-sub)}
 
 @media (max-width:860px){
@@ -3015,7 +3022,11 @@ background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.2),rgba(var(--mh-ac
   const TOAST_CSS = `
 .mogg-toast-wrap{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);z-index:2147483000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;font-family:var(--encore-body-font-stack,system-ui,sans-serif)}
 .mogg-toast{background:var(--spice-notification,#4687d6);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,.45);animation:mogg-toast-in .22s cubic-bezier(.2,.8,.2,1)}
-.mogg-toast.out{opacity:0;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
+.mogg-toast.act{display:flex;align-items:center;gap:16px;max-width:min(520px,90vw);box-sizing:border-box;pointer-events:auto}
+.mogg-toast.act span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mogg-toast button{all:unset;flex:none;cursor:pointer;margin:-10px -16px -10px 0;padding:10px 16px 10px 0;font-weight:800;text-decoration:underline;text-underline-offset:3px}
+.mogg-toast button:focus-visible{outline:2px solid #fff;outline-offset:-4px;border-radius:8px}
+.mogg-toast.out{opacity:0;pointer-events:none;transform:translateY(4px);transition:opacity .2s ease,transform .2s ease}
 @keyframes mogg-toast-in{from{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){.mogg-toast{animation:none}}`;
 

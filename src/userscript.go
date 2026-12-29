@@ -10,6 +10,17 @@ import (
 // userscriptAsset is Moggtify Web's file on the release page.
 const userscriptAsset = "moggtify.user.js"
 
+// webExtras: the extras without the ones that need the desktop app.
+func webExtras() []CatalogItem {
+	var list []CatalogItem
+	for _, x := range extrasCatalog() {
+		if !x.Desktop {
+			list = append(list, x)
+		}
+	}
+	return list
+}
+
 // buildUserscript is Moggtify Web: the runtime as a userscript for Spotify's
 // web player, for Tampermonkey or Violentmonkey on a computer and in Firefox
 // for Android. A small stand-in for Spicetify (runtime/web/shim.js) runs
@@ -17,7 +28,7 @@ const userscriptAsset = "moggtify.user.js"
 // so the config leaves them out.
 func buildUserscript() []byte {
 	extras := map[string]bool{}
-	for _, x := range extrasCatalog() {
+	for _, x := range webExtras() {
 		extras[x.ID] = x.Default
 	}
 	download := RepoURL + "/releases/latest/download/" + userscriptAsset
@@ -40,7 +51,7 @@ func buildUserscript() []byte {
 	payload.WriteString("document.documentElement.setAttribute(\"data-moggtify-web\",\"running\");\n")
 	payload.Write(shim)
 	payload.WriteString("\n")
-	payload.Write(bundleRuntime(cc))
+	payload.Write(bundleRuntime(cc, webExtras()))
 	code, _ := json.Marshal(payload.String()) // a JS string literal: quotes, <, > and line separators escaped
 
 	raw := strings.Replace(RepoURL, "https://github.com/", "https://raw.githubusercontent.com/", 1)
