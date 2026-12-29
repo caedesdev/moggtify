@@ -48,6 +48,11 @@ func main() {
 		dump("--dump-userscript", userscriptAsset, buildUserscript())
 	case hasFlag("--dump-update"): // updates from inside Spotify (a release file)
 		dump("--dump-update", runtimeAsset, buildPageUpdate())
+	case hasFlag("--convert"): // one file, for the background helper (convert.go)
+		if len(os.Args) != 5 {
+			os.Exit(2)
+		}
+		os.Exit(runConvert(os.Args[2], os.Args[3], os.Args[4]))
 	case hasFlag("--background"):
 		runBackgroundWatcher()
 	case hasFlag("--apply-update"):

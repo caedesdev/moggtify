@@ -51,6 +51,9 @@ jobs:
       - name: Check reading audio files
         run: node tools/check-tags.mjs
 
+      - name: Check converting files
+        run: node tools/check-convert.mjs
+
       - name: Check the volume wheel
         run: node tools/check-wheel.mjs
 

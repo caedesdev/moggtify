@@ -3,10 +3,11 @@
  * Everyone in a lobby hears the same song at the same moment, each in their
  * own Spotify (Free works on desktop). A small lobby server only keeps what's
  * on, where it is and what comes next in step: Spotify's music never leaves
- * anyone's PC. Your own audio files, also the ones in Spotify's Local Files,
- * can play for the lobby too: they go to the others through the lobby server,
- * which passes them on and keeps nothing. While one is on, Spotify's player
- * shows it like any other song.
+ * anyone's PC. Your own music and videos, also songs from Spotify's Local
+ * Files, can play for the lobby too: they go to the others through the lobby
+ * server, which passes them on and keeps nothing. What Spotify can't play is
+ * converted on your PC first. While a file is on, Spotify's player shows it
+ * like any other song.
  *
  * While you're in a lobby, Spotify's own buttons steer the lobby: clicking a
  * song plays it for everyone, "Add to queue" adds to the lobby's queue, and
@@ -41,6 +42,7 @@
   const FILE_MAX = 40 * 1024 * 1024; // the lobby server takes no bigger file
   const RAW_MAX = 100 * 1024 * 1024; // WAV and FLAC files may be bigger: they're packed for the trip
   const PACK_MIN = 8 * 1024 * 1024;  // …from this size on
+  const TURN_MAX = 2 * 1024 * 1024 * 1024; // MP4 files even bigger, if the helper can convert them
   const PIECE = 128 * 1024;          // files travel in pieces this big
   const WINDOW = 16;                 // pieces on their way, per send
   const RATE = 10 * 1024 * 1024;     // bytes a second you send at most: the lobby server refuses more than 12 MB
@@ -80,7 +82,7 @@
     }
     return base;
   }
-  // Reads duration (ms) and video codec hint from an ISO BMFF (MP4 / M4V / MOV) moov/mvhd box.
+  // Reads duration (ms) and codec hints (picture, sound) from an ISO BMFF (MP4 / M4V / MOV) moov/mvhd box.
   async function mp4Info(file) {
     const read = async (at, n) => new Uint8Array(await file.slice(at, Math.min(file.size, at + n)).arrayBuffer());
     const fourcc = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
@@ -101,6 +103,7 @@
         if (type === "moov") {
           const moov = await read(at + head, Math.min(box - head, 4 * 1024 * 1024));
           const codec = hasTag(moov, "hvc1") || hasTag(moov, "hev1") ? "HEVC" : hasTag(moov, "avc1") || hasTag(moov, "avc3") ? "H.264" : hasTag(moov, "av01") ? "AV1" : hasTag(moov, "vp09") ? "VP9" : "";
+          const sound = hasTag(moov, "mp4a") ? "AAC" : hasTag(moov, "ac-3") || hasTag(moov, "ec-3") ? "AC-3" : "";
           let p = 0;
           while (p + 8 <= moov.length) {
             const mv = new DataView(moov.buffer, moov.byteOffset + p, moov.length - p);
@@ -113,16 +116,16 @@
               const ver = mv.getUint8(hd);
               const scale = ver === 1 && p + hd + 32 <= moov.length ? mv.getUint32(hd + 20) : mv.getUint32(hd + 12);
               const dur = ver === 1 && p + hd + 32 <= moov.length ? Number(mv.getBigUint64(hd + 24)) : mv.getUint32(hd + 16);
-              return { ms: scale ? Math.round((dur / scale) * 1000) : 0, codec };
+              return { ms: scale ? Math.round((dur / scale) * 1000) : 0, codec, sound };
             }
             p += sz;
           }
-          return { ms: 0, codec };
+          return { ms: 0, codec, sound };
         }
         at += box;
       }
     } catch (_) {}
-    return { ms: 0, codec: "" };
+    return { ms: 0, codec: "", sound: "" };
   }
   function saveBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -702,6 +705,7 @@
     welcomed = false; creating = false; rejoining = false; hold = false; pending = null; adopt = null; lastQid = null; settle = null; lastMenu = null; adds.length = 0; openGroups.clear();
     failed.clear(); told.clear();
     resetTransfers();
+    dropJobs();
     dropAudio();
     hideFile();
     for (const fid of Array.from(have.keys())) forget(fid);
@@ -1249,6 +1253,8 @@
   const sends = [];          // { fid, file, of, next, to: Map(member -> { acked, at }) }
   const asks = new Map();    // fid -> { to: Set, timer }: asks a moment apart get the same pieces
   const recent = [];         // files that were on lately (for "previous")
+  const jobs = [];           // files of yours on their way into the lobby: { id, name, video, p, ctl }
+  const turning = new Map(); // fid -> { p, ctl }: in the lobby, and being made playable here
   let audio = null, readyFor = null, blocked = false, pumping = false, pumpAgain = false, pumpTimer = 0, volTimer = 0, sendPause = 0, tokens = BURST, tokensAt = 0;
 
   function newFid() {
@@ -1286,21 +1292,29 @@
   }
 
   // The file is here: ready to play, and its cover follows. Everyone finds it
-  // in their own copy of the file.
-  function take(fid, blob) {
+  // in their own copy of the file. came: how it got here, if that's not how it
+  // plays.
+  function take(fid, blob, came = blob) {
     const url = URL.createObjectURL(blob);
     have.set(fid, url);
-    blobs.set(fid, blob);
+    blobs.set(fid, came);
     if (/^video\//i.test(blob.type || "")) videos.add(fid);
-    M.readTags(blob).then((t) => {
+    M.readTags(came).then((t) => {
       if (t && t.cover) addCover(fid, t.cover);
       else if (videos.has(fid)) captureVideoCover(fid, url);
     });
+  }
+  // Somebody else's file is here, all of it.
+  function arrived(fid, blob) {
     if (wantSave.delete(fid)) {
       const r = T.room, item = r && [r.now, ...comingUp(r)].find((x) => fidOf(x) === fid);
       saveBlob(blob, safeFileName(item || { uri: "moggtify:file:" + fid, name: "file" }, blob));
       toast("Saved “" + ((item && item.name) || "file") + "”");
     }
+    const done = (b) => { take(fid, b, blob); sync(); emit(); };
+    if (!turnable("", blob.type)) { done(blob); return; }
+    blobs.set(fid, blob); // it can be saved already
+    fit(fid, blob, "").then(done, () => { if (!have.has(fid)) blobs.delete(fid); });
   }
   function captureVideoCover(fid, url) {
     if (!have.has(fid) || covers.has(fid)) return;
@@ -1344,24 +1358,12 @@
   }
   async function addCover(fid, raw) {
     try {
-      const pic = raw && await scaled(raw);
+      const pic = raw && await M.opus.cover(raw);
       if (!pic || !have.has(fid) || covers.has(fid)) return;
       covers.set(fid, URL.createObjectURL(pic));
       if (steering() && fidOf(T.room.now) === fid) sync();
       emit();
     } catch (_) {} // not a picture then
-  }
-  // 640 pixels are plenty for a cover, on the screen and for the trip.
-  async function scaled(pic) {
-    const img = await createImageBitmap(pic), k = Math.min(1, 640 / Math.max(img.width, img.height));
-    const size = { width: Math.max(1, Math.round(img.width * k)), height: Math.max(1, Math.round(img.height * k)) };
-    img.close();
-    if (k === 1 && pic.size < 200 * 1024) return pic;
-    const small = await createImageBitmap(pic, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: "high" });
-    const c = new OffscreenCanvas(size.width, size.height);
-    c.getContext("2d", { willReadFrequently: true }).drawImage(small, 0, 0);
-    small.close();
-    return c.convertToBlob({ type: "image/webp", quality: 0.86 });
   }
   function forget(fid) {
     for (const m of [have, covers]) { if (m.has(fid)) URL.revokeObjectURL(m.get(fid)); m.delete(fid); }
@@ -1421,6 +1423,107 @@
     });
   }
 
+  /* ---- files that Spotify can't play ---- */
+  // Its browser has no H.264, HEVC or AAC, so most MP4 and M4A files need
+  // something else first: Moggtify's helper makes WebM or Ogg of them
+  // (convert.js), one at a time. A file of yours joins the lobby after that,
+  // and the queue shows how far it is. One that's in the lobby already, from
+  // Local Files or from somebody whose browser plays it, is turned over here.
+
+  const turnable = (name, type) => /\.(mp4|m4v|mov|m4a|aac)$/i.test(name || "") || /mp4|m4a|quicktime|aac/i.test(type || "");
+  let hasAAC = true; // without it, an MP4 with a picture Spotify knows would play in silence
+  try { hasAAC = !!document.createElement("video").canPlayType('audio/mp4; codecs="mp4a.40.2"'); } catch (_) {}
+
+  // Does it play here the way it is, picture and sound?
+  async function check(file, name, type, url) {
+    const info = await probe(url), meta = turnable(name, type) ? await mp4Info(file) : { ms: 0, codec: "", sound: "" };
+    return { ms: info.ms, video: info.video, meta, ok: info.ms >= 1000 && !(meta.codec && !info.video) && !(meta.sound && !hasAAC) };
+  }
+
+  const stop = () => Object.assign(new Error("not wanted any more"), { stopped: true });
+  let line = Promise.resolve();
+  function turn(file, x) {
+    const run = () => {
+      if (x.ctl.signal.aborted) throw stop();
+      x.p = 0;
+      emit("sync");
+      return M.helper.convert(file, { most: FILE_MAX, signal: x.ctl.signal, progress: (p) => { x.p = p; emit("sync"); } });
+    };
+    const out = line.then(run);
+    line = out.catch(() => {});
+    return out;
+  }
+  const turned = (x) => (x.p < 0 ? "Waiting …" : "Getting it ready …" + (x.p >= 0.01 ? " " + Math.min(99, Math.floor(x.p * 100)) + "%" : ""));
+
+  // A file that's in the lobby, as this Spotify can play it. Where that's not
+  // possible it stays what it is.
+  async function fit(fid, blob, name) {
+    if (!turnable(name, blob.type)) return blob;
+    const x = { p: -1, ctl: new AbortController() }, url = URL.createObjectURL(blob);
+    turning.set(fid, x);
+    try {
+      const got = await check(blob, name, blob.type, url);
+      if (!got.ok && await M.helper.canConvert()) return (await turn(blob, x)).blob;
+    } catch (e) { if (!x.ctl.signal.aborted) warn("convert", e); } finally {
+      URL.revokeObjectURL(url);
+      if (turning.get(fid) === x) turning.delete(fid);
+    }
+    if (x.ctl.signal.aborted) throw stop();
+    return blob;
+  }
+
+  // A file of yours on its way into the lobby.
+  async function addJob(f, mime, meta) {
+    const named = fromName(f.name.replace(/\.[^.]+$/, "")), x = { id: newFid(), name: named.title || f.name, video: !!meta.codec, p: -1, ctl: new AbortController() };
+    jobs.push(x);
+    emit();
+    const here = () => jobs.includes(x);
+    try {
+      const { blob, note } = await turn(f, x);
+      const url = URL.createObjectURL(blob), info = await probe(url), tags = await M.readTags(f);
+      URL.revokeObjectURL(url);
+      if (!(info.ms >= 1000)) throw new Error("Spotify can't play what came out");
+      while (here() && !steering()) await M.sleep(500); // the line dropped: it's back in a moment
+      if (!here()) return;
+      const name = f.name.replace(/\.[^.]+$/, "") + (info.video ? ".webm" : ".ogg");
+      const t = own({ name: tags.title || named.title || (info.video ? "Video file" : "Audio file"), artists: tags.artist || named.artist || "", duration: info.ms }, { name, size: blob.size, type: blob.type, file: blob });
+      take(fidOf(t), blob, f);
+      jobs.splice(jobs.indexOf(x), 1);
+      sendAdd([t], null, "Added “" + t.name + "”" + (note === "too-long" ? ", just the sound: with a picture it's 20 minutes at most"
+        : note === "no-picture" ? ", just the sound: this PC can't read " + (meta.codec || "the picture") + (meta.codec === "HEVC" ? ". It may need the “HEVC Video Extensions” from the Microsoft Store" : "")
+        : note === "no-sound" ? " without sound: this PC can't read it" : ""));
+    } catch (e) {
+      if (!here()) return; // you didn't want it any more
+      jobs.splice(jobs.indexOf(x), 1);
+      warn("convert", e);
+      if (x.video && !tooBig({ name: f.name, size: f.size, type: mime }) && steering()) addAsIs(f, mime, meta);
+      else toast("“" + f.name + "” can't be played: " + ((e && e.message) || "it couldn't be converted"), 5000);
+    }
+    emit();
+  }
+  function dropJob(x) {
+    x.ctl.abort();
+    const i = jobs.indexOf(x);
+    if (i >= 0) jobs.splice(i, 1);
+    emit();
+  }
+  function dropJobs() {
+    for (const x of jobs.splice(0).concat(Array.from(turning.values()))) x.ctl.abort();
+    turning.clear();
+  }
+  // Nobody here can convert it: whoever has another player can still have it.
+  async function addAsIs(f, mime, meta) {
+    const tags = await M.readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
+    if (!steering()) return;
+    const t = own({ name: tags.title || named.title || "Video file", artists: tags.artist || named.artist || "", duration: meta.ms >= 1000 ? meta.ms : 15000 }, { name: f.name, size: f.size, type: mime, file: f }), fid = fidOf(t);
+    have.set(fid, URL.createObjectURL(f));
+    blobs.set(fid, f);
+    videos.add(fid);
+    missing.set(fid, { why: "broken", codec: meta.codec, at: Date.now() });
+    if (tags.cover) addCover(fid, tags.cover);
+    sendAdd([t], null, "Added “" + f.name + "”" + (meta.codec ? " (" + meta.codec + ")" : "") + " — Spotify Desktop can't play this codec directly, so others can download it or watch in Moggtify Web.");
+  }
+
   async function addFiles(list) {
     if (!steering()) return;
     if (!T.files) { toast("This lobby can't play files yet"); return; }
@@ -1428,41 +1531,37 @@
     if (!files.length) { toast("That's not an audio or video file. MP3, M4A, OGG, WAV, FLAC, WebM, MP4 and MOV work.", 3500); return; }
     if (files.length > 1) toast("Adding " + Math.min(files.length, 20) + " files …", 1500);
     const tracks = [];
-    let unplayableNote = "";
     for (const f of files.slice(0, 20)) {
-      if (tooBig(f)) { toast("“" + f.name + "” is too big: " + tooBig(f), 3500); continue; }
-      const mime = mimeOf(f.name, f.type);
+      const mime = mimeOf(f.name, f.type), helps = turnable(f.name, mime) && await M.helper.canConvert();
+      const big = helps ? (f.size > TURN_MAX ? "2 GB at most" : "") : tooBig(f);
+      if (big) { toast("“" + f.name + "” is too big: " + big, 3500); continue; }
       const isVid = /^video\//i.test(mime) || /\.(mp4|m4v|mov|webm)$/i.test(f.name || "");
-      const url = URL.createObjectURL(f);
-      const info = await probe(url);
-      let ms = info.ms, cantPlay = false, codec = "";
-      if (!(ms >= 1000)) {
-        if (isVid) {
-          const meta = /\.(mp4|m4v|mov)$/i.test(f.name || "") || /mp4|quicktime/i.test(mime) ? await mp4Info(f) : { ms: 0, codec: "" };
-          ms = meta.ms >= 1000 ? meta.ms : 15000;
-          codec = meta.codec;
-          cantPlay = true;
-          unplayableNote = "Added “" + f.name + "”" + (codec ? " (" + codec + ")" : "") + " — Spotify Desktop can't play this codec directly, so others can download it or watch in Moggtify Web.";
-        } else {
-          URL.revokeObjectURL(url);
-          toast("“" + f.name + "” can't be played here", 3500);
-          continue;
-        }
+      const url = URL.createObjectURL(f), got = await check(f, f.name, mime, url);
+      if (!steering()) { URL.revokeObjectURL(url); return; }
+      if (helps && (!got.ok || tooBig(f))) {
+        URL.revokeObjectURL(url);
+        if (files.length === 1) toast("Getting “" + f.name + "” ready for Spotify …", 2500);
+        addJob(f, mime, got.meta);
+        continue;
+      }
+      if (!(got.ms >= 1000)) {
+        URL.revokeObjectURL(url);
+        if (isVid) await addAsIs(f, mime, got.meta);
+        else toast("“" + f.name + "” can't be played here", 3500);
+        continue;
       }
       const tags = await M.readTags(f), named = fromName(f.name.replace(/\.[^.]+$/, ""));
-      const fallback = info.video || isVid ? "Video file" : "Audio file";
-      const t = own({ name: tags.title || named.title || fallback, artists: tags.artist || named.artist || "", duration: ms }, { name: f.name, size: f.size, type: mime, file: f });
+      const t = own({ name: tags.title || named.title || (got.video || isVid ? "Video file" : "Audio file"), artists: tags.artist || named.artist || "", duration: got.ms }, { name: f.name, size: f.size, type: mime, file: f });
       const fid = fidOf(t);
       have.set(fid, url);
       blobs.set(fid, f);
-      if (info.video || isVid) videos.add(fid);
-      if (cantPlay) missing.set(fid, { why: "broken", codec, at: Date.now() });
+      if (got.video || isVid) videos.add(fid);
       if (tags.cover) addCover(fid, tags.cover);
-      else if ((info.video || isVid) && !cantPlay) captureVideoCover(fid, url);
+      else if (got.video || isVid) captureVideoCover(fid, url);
       tracks.push(t);
     }
     if (!tracks.length || !steering()) return;
-    sendAdd(tracks, null, unplayableNote || (tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files"));
+    sendAdd(tracks, null, tracks.length === 1 ? "Added “" + tracks[0].name + "”" : "Added " + tracks.length + " files");
   }
 
   let picker = null;
@@ -1481,7 +1580,7 @@
     const old = m.uri && Array.from(mine).find(([, x]) => x.uri === m.uri && x.path === m.path && x.size === m.size); // added before
     const fid = old ? old[0] : newFid();
     if (!old) mine.set(fid, m);
-    const size = packs(m) ? Math.min(m.size, FILE_MAX, Math.round((t.duration * PACK_RATE) / 8000) + 65536) : m.size;
+    const size = packs(m) ? Math.min(m.size, FILE_MAX, Math.round((t.duration * PACK_RATE) / 8000) + 65536) : Math.min(m.size, FILE_MAX);
     return { uri: "moggtify:file:" + fid, name: t.name.slice(0, 120), artists: t.artists.slice(0, 120), image: "", duration: Math.round(t.duration), size };
   }
   const tooBig = (m) => (packs(m) ? (m.size > RAW_MAX ? "100 MB at most" : "") : m.size > FILE_MAX ? "40 MB at most" : "");
@@ -1505,15 +1604,16 @@
     if (!local.length) return out;
     if (!T.files) { local.forEach((x) => lose(x, "lobby")); return out; }
     const refs = local.map(({ t }) => ({ uri: t.uri, path: "" }));
-    let info = [];
+    let info = [], helps = false;
     try {
       await within(pool(refs, 8, async (r) => { r.path = await pathOf(r.uri); }), 3000).catch(() => {});
       info = await M.helper.files(refs);
+      helps = await M.helper.canConvert();
     } catch (e) { warn("helper", e); local.forEach((x) => lose(x, "helper")); return out; }
     local.forEach((x, k) => {
       const m = { name: x.t.name, size: 0, ...info[k], ...refs[k] };
       if (!(m.size > 0)) lose(x, m.error || "it can't be read");
-      else if (tooBig(m)) lose(x, tooBig(m));
+      else if (tooBig(m) && !(helps && turnable(m.path, m.type))) lose(x, tooBig(m));
       else out.tracks[x.i] = own(x.t, m);
     });
     writeJSON(FILES_KEY, Array.from(mine).filter(([, m]) => m.uri).map(([fid, m]) => ({ fid, name: m.name, size: m.size, type: m.type, uri: m.uri, path: m.path })));
@@ -1536,6 +1636,7 @@
     if (m.file) return Promise.resolve(m.file);
     if (!m.reading) {
       m.reading = Promise.resolve(M.helper.read({ uri: m.uri, path: m.path }))
+        .then((b) => fit(fid, b, m.path)) // Spotify plays M4A from there, but not on a page
         .then((b) => { m.file = b; return b; })
         .finally(() => { m.reading = null; });
     }
@@ -1550,7 +1651,7 @@
       if (mine.get(fid) !== m || have.has(fid)) return;
       take(fid, b);
       sync();
-    }).catch((e) => { warn("file", e); dropMine(fid, "couldn't be read. Was it moved?"); }).finally(() => { m.ahead = false; });
+    }).catch((e) => { if (e.stopped) return; warn("file", e); dropMine(fid, "couldn't be read. Was it moved?"); }).finally(() => { m.ahead = false; });
   }
   // A file of yours that can't be had any more leaves the lobby, so nobody
   // sits through the silence.
@@ -1584,7 +1685,7 @@
   const OPUS = { codec: "opus", sampleRate: 48000, numberOfChannels: 2, bitrate: PACK_RATE };
   let canPack = false;
   try { AudioEncoder.isConfigSupported(OPUS).then((r) => { canPack = !!r.supported; }, () => {}); } catch (_) {}
-  const packs = (m) => canPack && m.size > PACK_MIN && /wav|flac/i.test((m.type || "") + " " + (m.name || ""));
+  const packs = (m) => canPack && m.size > PACK_MIN && (/wav|flac/i.test(m.type || "") || /\.(wav|flac)$/i.test(m.name || ""));
 
   // What goes out for a file of yours. One is packed at a time, so the song
   // that's asked for first, the one that's on, is ready first.
@@ -1606,7 +1707,7 @@
   }
   async function pack(file) {
     const rate = OPUS.sampleRate, { cover } = await M.readTags(file);
-    const pic = cover && await scaled(cover).then((b) => b.arrayBuffer()).catch(() => null);
+    const pic = cover && await M.opus.cover(cover).then((b) => b.arrayBuffer()).catch(() => null);
     const pcm = await new OfflineAudioContext(2, 1, rate).decodeAudioData(await file.arrayBuffer());
     const left = pcm.getChannelData(0), right = pcm.getChannelData(pcm.numberOfChannels > 1 ? 1 : 0);
     const packets = [];
@@ -1636,68 +1737,7 @@
     if (!failed) await enc.flush();
     if (enc.state !== "closed") enc.close();
     if (failed || !packets.length) throw failed || new Error("nothing came out");
-    return new Blob(oggOpus(head, packets, left.length, pic && new Uint8Array(pic)), { type: "audio/ogg" });
-  }
-
-  // An Ogg file around Opus packets (RFC 7845): a page that says what it is,
-  // the tags with the cover, then half a second a page. frames: the song's
-  // length in samples, so the padding at the end isn't played.
-  const CRC = Uint32Array.from({ length: 256 }, (_, i) => { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; return r >>> 0; });
-  function oggOpus(head, packets, frames, pic) {
-    const FRAME = 960, PER_PAGE = 25; // 20 ms a packet
-    const FULL = 255 * 255;           // more doesn't fit on a page
-    const text = (v) => new TextEncoder().encode(v);
-    if (!head || head.length < 19) { head = new Uint8Array(19); head.set(text("OpusHead")); head.set([1, 2, 56, 1, 128, 187], 8); } // stereo, 312 samples to skip, 48 kHz
-    const skip = head[10] | (head[11] << 8);
-    const tags = opusTags(pic);
-    const pages = [], serial = Math.floor(Math.random() * 2 ** 32);
-    const page = (flags, granule, list) => {
-      const lace = list.flatMap((p) => [...new Array(Math.floor(p.length / 255)).fill(255), p.length % 255]).slice(0, 255);
-      const b = new Uint8Array(27 + lace.length + list.reduce((n, p) => n + p.length, 0)), v = new DataView(b.buffer);
-      b.set(text("OggS"));
-      b[5] = flags;
-      v.setUint32(6, granule % 2 ** 32, true);
-      v.setUint32(10, Math.floor(granule / 2 ** 32), true);
-      v.setUint32(14, serial, true);
-      v.setUint32(18, pages.length, true);
-      b[26] = lace.length;
-      b.set(lace, 27);
-      let at = 27 + lace.length;
-      for (const p of list) { b.set(p, at); at += p.length; }
-      let crc = 0;
-      for (let i = 0; i < b.length; i++) crc = ((crc << 8) ^ CRC[((crc >>> 24) ^ b[i]) & 255]) >>> 0;
-      v.setUint32(22, crc, true);
-      pages.push(b);
-    };
-    page(2, 0, [head]);
-    for (let i = 0; i <= tags.length; i += FULL) page(i ? 1 : 0, tags.length - i < FULL ? 0 : -1, [tags.subarray(i, i + FULL)]);
-    for (let i = 0; i < packets.length; i += PER_PAGE) {
-      const last = i + PER_PAGE >= packets.length;
-      page(last ? 4 : 0, Math.min(Math.min(i + PER_PAGE, packets.length) * FRAME, last ? skip + frames : Infinity), packets.slice(i, i + PER_PAGE));
-    }
-    return pages;
-  }
-
-  // A cover in an Ogg file is a line of text: METADATA_BLOCK_PICTURE= and
-  // FLAC's block for pictures (kind, type, description, four numbers, the
-  // picture) in base64.
-  function opusTags(pic) {
-    const text = (v) => new TextEncoder().encode(v);
-    const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
-    const parts = [text("OpusTags"), le(8), text("Moggtify"), le(pic ? 1 : 0)];
-    if (pic) {
-      const front = new Uint8Array(32), v = new DataView(front.buffer);
-      v.setUint32(0, 3); // the front cover
-      v.setUint32(28, pic.length);
-      let s = String.fromCharCode(...front);
-      for (let i = 0; i < pic.length; i += 8192) s += String.fromCharCode(...pic.subarray(i, i + 8192));
-      const line = text("METADATA_BLOCK_PICTURE=" + btoa(s));
-      parts.push(le(line.length), line);
-    }
-    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const p of parts) { out.set(p, at); at += p.length; }
-    return out;
+    return new Blob(M.opus.file(head, packets, left.length, pic && new Uint8Array(pic)), { type: "audio/ogg" });
   }
 
   function resetTransfers() {
@@ -1781,6 +1821,7 @@
   function unreadable(fid, to, e) {
     warn("file", e);
     for (const id of to) send({ type: "nofile", fid, to: id });
+    if (e && e.stopped) return; // it has left the queue
     dropMine(fid, (e && e.why) || "couldn't be read. Was it moved?");
   }
 
@@ -1800,7 +1841,7 @@
     for (const [fid, m] of mine) if (m.uri && !soon.has(fid)) m.file = m.out = null;
     for (const t of files.slice(0, 3)) {
       const fid = fidOf(t);
-      if (t.by === T.you || have.has(fid) || loading.has(fid)) continue;
+      if (t.by === T.you || have.has(fid) || loading.has(fid) || turning.has(fid)) continue;
       const miss = missing.get(fid);
       if (miss && (miss.why === "gone" || now - miss.at < 5000)) continue;
       const owner = r.members.find((x) => x.id === t.by);
@@ -1822,6 +1863,7 @@
       forget(fid);
     }
     for (const fid of loading.keys()) if (!keep.has(fid)) loading.delete(fid);
+    for (const [fid, x] of turning) if (!keep.has(fid)) { turning.delete(fid); x.ctl.abort(); }
   }
   function onPiece(buf) {
     const p = readPiece(buf);
@@ -1842,8 +1884,7 @@
     if (d.got % ACK_EVERY === 0 || d.got === d.of) { d.acked = now; send({ type: "got", fid: h.fid, seq: d.got - 1 }); }
     if (d.got < d.of) { if (now - d.drawn > 300) { d.drawn = now; emit("sync"); } return; }
     loading.delete(h.fid);
-    take(h.fid, new Blob(d.parts, { type: d.type || "audio/mpeg" }));
-    sync();
+    arrived(h.fid, new Blob(d.parts, { type: d.type || "audio/mpeg" }));
     emit();
   }
   function onNoFile(m) {
@@ -2185,8 +2226,10 @@
   };
   function syncText(s) {
     if (s === "ok" && pausedBy(T.room)) { const p = who(T.room, T.room.play.by); return p ? "Paused by " + p : "Paused"; }
+    const t = T.room && T.room.now, x = t && turning.get(fidOf(t));
+    if (x && (s === "file" || s === "loading")) return turned(x);
     if (s !== "file") return SYNC_TEXT[s] || "";
-    const t = T.room && T.room.now, d = t && loading.get(fidOf(t)), size = (d && d.size) || (t && t.size) || 0;
+    const d = t && loading.get(fidOf(t)), size = (d && d.size) || (t && t.size) || 0;
     return "Getting the file …" + (d && d.bytes && size ? " " + Math.min(99, Math.floor((d.bytes / size) * 100)) + "%" : "");
   }
   function syncTip(s) {
@@ -2196,6 +2239,7 @@
       if (miss && miss.why === "broken") return "Your Spotify can't play this kind of file.";
       return t.by === T.you ? "Spotify restarted since you added it: add the file again to hear it." : "The listener who added this file is away or left the lobby.";
     }
+    if (t && turning.has(fidOf(t))) return "Spotify can't play this kind of file, so Moggtify turns it into one that it can.";
     return SYNC_TIP[s] || "";
   }
 
@@ -2286,7 +2330,7 @@
         el("span", { class: "mogg-tg-cover none", html: IC.note }),
         el("div", { class: "mogg-tg-now-txt" },
           el("b", null, r.ask ? "Finding similar songs …" : "Nothing playing yet"),
-          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + "." + (T.files ? " Or play an audio file from your PC." : ""))));
+          el("p", { class: "wrap" }, "Click any song in Spotify to play it for everyone, or right-click a song or playlist and choose " + addWord() + "." + (T.files ? " Or play a file from your PC." : ""))));
     }
     const can = canControl();
     const by = who(r, t.by);
@@ -2355,6 +2399,16 @@
       acts ? el("div", { class: "mogg-tg-acts" }, acts) : el("span"));
   }
 
+  // A file of yours that isn't in the lobby yet.
+  function jobRow(x) {
+    return el("li", { class: "mogg-tg-row" },
+      el("span", { class: "mogg-tg-n" }),
+      cover("", "mogg-tg-thumb", x.video ? IC.video : IC.file),
+      el("div", { class: "mogg-tg-row-txt" }, el("b", { title: x.name }, x.name), el("span", { "data-job": x.id }, turned(x))),
+      el("span", { class: "mogg-tg-who" }, "you"),
+      el("div", { class: "mogg-tg-acts" }, iconBtn(IC.x, "Cancel", () => dropJob(x))));
+  }
+
   const addWord = () => (menuReady ? "Add to lobby" : "Add to queue");
 
   // A playlist or album in the queue: one row with its cover and name; a
@@ -2400,12 +2454,13 @@
       else { rows.push(trackRow(r, t, i, acts(t))); j = i + 1; }
       i = j;
     }
+    rows.push(...jobs.map(jobRow));
     const c = r.context, before = r.queue.length + (c ? c.total || 0 : 0);
     return el("section", { class: "mogg-tg-sec" },
       el("div", { class: "mogg-tg-sec-h" },
         el("h3", null, "Up next", r.queue.length ? el("span", null, String(r.queue.length)) : null),
         el("div", { class: "mogg-tg-sec-acts" },
-          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video (MP4, MOV, WebM) file from your PC for everyone. Unsupported codecs in Spotify Desktop can still be downloaded by everyone. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
+          T.files ? el("button", { type: "button", class: "mogg-tg-text", title: "Play an audio or video file from your PC for everyone. You can also drop files here.", onclick: pickFiles }, el("span", { class: "i", html: IC.plus }), "Add a file") : null,
           host && (r.queue.length || c) ? el("button", { type: "button", class: "mogg-tg-text" + (isArmed("clear") ? " ask" : ""), onclick: () => confirmClick("clear", () => command({ type: "clear" })) }, isArmed("clear") ? "Clear everything?" : "Clear all") : null)),
       rows.length
         ? el("ol", { class: "mogg-tg-list" }, rows)
@@ -2497,6 +2552,7 @@
       if (bar) bar.style.width = d ? Math.min(100, (p / d) * 100).toFixed(2) + "%" : "0%";
     };
     const syncChip = () => {
+      for (const n of root.querySelectorAll("[data-job]")) { const x = jobs.find((j) => j.id === n.dataset.job); if (x) n.textContent = turned(x); }
       const chip = root.querySelector(".mogg-tg-sync");
       if (!chip) return;
       const s = hold ? "hold" : T.sync;

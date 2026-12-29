@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Moggtify</title>
+<!-- The page in the helper's hidden window. It gets one file from the helper
+     (src/convert_windows.go), a piece at a time, and hands back what
+     convert.js makes of it. -->
+<script>window.Moggtify = {};</script>
+<script src="tags.js"></script>
+<script src="opus.js"></script>
+<script src="convert.js"></script>
+<script>
+(async () => {
+  const post = (path, body) => fetch(path, { method: "POST", body });
+  try {
+    const { size, most } = await (await fetch("job")).json();
+    const piece = async (from, to) => {
+      if (from >= to) return new ArrayBuffer(0);
+      const res = await fetch("file", { headers: { Range: "bytes=" + from + "-" + (to - 1) }, cache: "no-store" });
+      if (!res.ok) throw new Error("the file can't be read");
+      return res.arrayBuffer();
+    };
+    const file = { size, slice: (from, to) => ({ arrayBuffer: () => piece(Math.min(size, from), Math.min(size, to === undefined ? size : to)) }) };
+    const { blob, note, how } = await Moggtify.convert(file, { most, progress: (p) => { post("progress", p.toFixed(3)).catch(() => {}); } });
+    await post("done?" + new URLSearchParams({ type: blob.type, note, how }), blob);
+  } catch (e) {
+    console.warn(e);
+    post("failed", String((e && e.message) || e));
+  }
+})();
+</script>

@@ -1640,6 +1640,7 @@
   const Updates = {
     via: "",        // "bridge" | "github" | ""
     st: null,       // status from the helper
+    converts: false, // …and it can make files playable
     gh: null,       // newest release straight from GitHub (fallback)
     here: null,     // an update this page loads itself: { state, version, progress }
     asked: 0,       // when we last asked GitHub
@@ -1670,7 +1671,7 @@
           const j = file ? await res.blob() : await res.json();
           this.port = p;
           if (file) return j;
-          if (j && j.status) this.st = j.status;
+          if (j && j.status) { this.st = j.status; this.converts = j.convert === true; }
           this.via = "bridge";
           this.misses = 0;
           if (!j || j.ok !== false) return j;
@@ -1681,6 +1682,43 @@
       if (no) throw no;
       this.port = 0;
       throw last || new Error("unreachable");
+    },
+
+    // A file that Spotify can't play goes to the helper, one that it can comes
+    // back: lines of JSON with the progress first, then the new file.
+    async convert(file, { most, progress, signal } = {}) {
+      const gone = (why) => (e) => { throw signal && signal.aborted ? e : new Error(why); };
+      await this.bridge("/v1/status").catch(gone("Moggtify's helper isn't running")); // it may have started anew since, somewhere else
+      const res = await fetch("http://127.0.0.1:" + this.port + "/v1/convert?most=" + most, {
+        method: "POST", headers: { "X-Moggtify-Token": BRIDGE.token }, body: file, cache: "no-store", signal,
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (!/ndjson/i.test(res.headers.get("Content-Type") || "")) throw new Error((await res.json()).error || "The Moggtify helper said no.");
+      const reader = res.body.getReader(), parts = [];
+      let rest = new Uint8Array(0), end = null, got = 0;
+      for (;;) {
+        const { value, done } = await reader.read().catch(gone("Moggtify's helper stopped"));
+        if (done) break;
+        let b = value;
+        if (!end) {
+          b = new Uint8Array(rest.length + value.length);
+          b.set(rest);
+          b.set(value, rest.length);
+          let at = 0;
+          for (let to; !end && (to = b.indexOf(10, at)) >= 0; at = to + 1) {
+            const line = JSON.parse(new TextDecoder().decode(b.subarray(at, to)));
+            if (line.error) throw new Error(line.error);
+            if (line.done) end = line;
+            else if (progress) progress(Number(line.progress) || 0);
+          }
+          b = b.slice(at);
+          if (!end) { rest = b; continue; }
+        }
+        parts.push(b);
+        got += b.length;
+      }
+      if (!end || got !== end.size) throw new Error("Moggtify's helper stopped");
+      return { blob: new Blob(parts, { type: end.type || "" }), note: end.note || "" };
     },
 
     async github(force) {
@@ -3085,11 +3123,14 @@ transform-origin:top right;transition:transform .5s cubic-bezier(.2,1.25,.35,1),
       check: () => Updates.check(),
       install: () => Updates.update(),
     },
-    // Songs from Spotify's Local Files, read by the helper: a page can't.
+    // What a page can't do itself: read songs from Spotify's Local Files, and
+    // make files playable that Spotify's browser can't read.
     helper: {
       // [{ uri, path }] -> [{ size, type } or { error }]
       files: async (list) => { const r = await Updates.bridge("/v1/files", true, { files: list }, 8000); return (r && r.files) || []; },
       read: (ref) => Updates.bridge("/v1/file", true, ref, 30000), // the file as a Blob
+      canConvert: async () => { if (BRIDGE && !Updates.converts) await Updates.bridge("/v1/status").catch(() => {}); return Updates.converts; },
+      convert: (file, how) => Updates.convert(file, how), // -> { blob, note }, see convert.js
     },
     // Configs: export the current setup, or read one (validated, not applied).
     config: {

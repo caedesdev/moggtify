@@ -7,6 +7,8 @@
  *   ?blocked=3      song 3 can't be played here
  *   ?radio=off      no song radio, so similar songs come from the artists
  *   ?helper=off     Moggtify's helper isn't running: Local Files can't be read
+ *   ?convert=8      Spotify can't play MP4 and M4A files, and the helper takes
+ *                   8 seconds to turn one into something else
  *   ?device=Laptop  Spotify plays on another computer
  *   ?jam=Max        you're in a Spotify Jam with Max
  * PlayerAPI has the real method names, so Moggtify can steer it the way it
@@ -76,7 +78,20 @@
   window.__mockHelper = {
     async files(list) { await sleep(40); helperOn(); return list.map((f) => { const b = sound(f.uri); return b ? { size: b.size, type: b.type } : { error: "the file isn't there any more" }; }); },
     async read(f) { await sleep(120); helperOn(); const b = sound(f.uri); if (!b) throw new Error("not found"); return b; },
+    async canConvert() { return q.get("helper") !== "off" && Number(q.get("convert")) > 0; },
+    convert: (file, { progress, signal }) => new Promise((done, no) => {
+      const from = Date.now(), timer = setInterval(() => {
+        const p = (Date.now() - from) / (Number(q.get("convert")) * 1000);
+        if (p < 1 && !signal.aborted) { progress(p); return; }
+        clearInterval(timer);
+        if (signal.aborted) no(new Error("mock: stopped")); else done({ blob: file, note: "" });
+      }, 250);
+    }),
   };
+  if (q.get("convert")) {
+    const can = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) { return /mp4a|avc1|hvc1/.test(type) ? "" : can.call(this, type); };
+  }
 
   const BY_URI = Object.fromEntries([...SONGS, ...LOCAL].map((s) => [s.uri, s]));
   const blocked = q.get("blocked") ? "spotify:track:" + id22(Number(q.get("blocked"))) : "";

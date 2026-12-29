@@ -2,6 +2,14 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.11.0
+
+- Listen together: **MP4, MOV and M4V videos now play right in Spotify**, with picture and sound. Spotify can't play them itself, so Moggtify converts them on your PC when you add them. *Up next* shows how far it is, and the music goes on meanwhile. A song's video takes about 20 seconds with a recent graphics card, a minute or two without.
+- Listen together: videos may have up to 2 GB now, because Moggtify makes them small enough for the trip. The picture gets 720p at most, less if the video is long. From 20 minutes on, only the sound goes in.
+- Listen together: M4A files play in Spotify too, also the ones from Local Files.
+- When a friend on the web or with an older Moggtify adds an MP4, your Spotify now plays it as well.
+- Converting works on Windows, with Moggtify's helper running in the background, as it does by default. iPhone videos (HEVC) also need the "HEVC Video Extensions" from the Microsoft Store, if your PC doesn't have them yet. Where nothing can be converted, videos are shared as before.
+
 ## 1.10.1
 
 - Listen together: `.mov` and `.m4v` video files are now supported alongside `.mp4` and `.webm`.

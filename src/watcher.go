@@ -34,6 +34,7 @@ func runBackgroundWatcher() {
 
 	cleanupUpdates()
 	cleanupOldExes()
+	cleanupConvert()
 
 	cfg := loadConfig()
 	if ensureBridgeToken(&cfg) {

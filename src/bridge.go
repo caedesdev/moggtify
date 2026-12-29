@@ -1,8 +1,9 @@
 package main
 
 // The bridge lets Moggtify inside Spotify talk to the background helper:
-// update status, "Update now", the update mode, "Restart Spotify", and songs
-// from Spotify's Local Files for a lobby (localfiles.go).
+// update status, "Update now", the update mode, "Restart Spotify", songs from
+// Spotify's Local Files for a lobby (localfiles.go), and files that Spotify
+// can't play as they are (convert.go).
 //
 // It listens on 127.0.0.1 only and every request needs the token that is
 // baked into moggtify.js. Browsers can't reach it from other websites:
@@ -198,6 +199,12 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.sendLocalFile(w, ref)
+	case "/v1/convert":
+		// A file that Spotify can't play goes in, one that it can comes out.
+		if !post {
+			break
+		}
+		b.convert(w, r)
 	case "/v1/restart":
 		if !post {
 			break
@@ -239,7 +246,7 @@ func (b *bridge) reply(w http.ResponseWriter, err error) { b.replyWith(w, err, n
 
 func (b *bridge) replyWith(w http.ResponseWriter, err error, extra map[string]any) {
 	st := b.up.status()
-	out := map[string]any{"ok": err == nil, "status": st}
+	out := map[string]any{"ok": err == nil, "status": st, "convert": canConvert()}
 	for k, v := range extra {
 		out[k] = v
 	}

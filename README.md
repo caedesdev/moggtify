@@ -128,7 +128,7 @@ After Install, Spotify restarts with Moggtify. In the top bar, there's a new **M
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
 - **Marketplace.** The full Spicetify Marketplace, right inside Moggtify, so it needs no icon of its own in the top bar: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
-- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own music works too: songs from Spotify's Local Files and audio files from your PC. When the queue is empty, similar songs keep playing. See [How does Listen together work?](#faq)
+- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own files work too: songs from Spotify's Local Files, and music and videos from your PC. When the queue is empty, similar songs keep playing. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
@@ -239,7 +239,8 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 - **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The music goes on.** When the queue is empty, the lobby plays songs like the last ones, from Spotify's song radio. After a file of your own, Moggtify searches Spotify for its title to find something similar. The host can switch this off on the tab.
-- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop audio files on the tab. MP3, M4A, OGG, WAV and FLAC work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
+- **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop music and videos on the tab. MP3, M4A, OGG, WAV, FLAC, MP4, MOV and WebM work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, and on Windows MP4, MOV and M4A files up to 2 GB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
+- **Videos** play right on the tab. Spotify can't play MP4, MOV and M4A files itself, so on Windows Moggtify converts them on your PC when you add them, and *Up next* shows how far it is. A song's video takes about 20 seconds with a recent graphics card, a minute or two without. The picture gets 720p at most, less if the video is long, and from 20 minutes on only the sound goes in. iPhone videos (HEVC) need the *HEVC Video Extensions* from the Microsoft Store, if your PC doesn't have them yet. Moggtify for Linux can't convert yet: a video added there plays for friends on Windows and on the web, and everyone can download it.
 - **The host decides** whether everyone can play, pause and skip, or only the host. When somebody pauses, the others see who it was. Guests can always add to the queue, and their pause button then pauses just for them.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 - **Leaving** stops the lobby's song for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the tab says so and has a button to end that.
@@ -281,7 +282,7 @@ flowchart LR
 4. **moggtify.js** is a single Spicetify extension the loader generates: Moggtify's runtime, designs and extras in one file. Designs are ordinary Spicetify color schemes; they set the same `--spice-*` variables every Spicetify theme uses.
 5. **The Moggtify page** is a tiny Spicetify custom app (`runtime/app`), which is what puts the Moggtify icon in the top bar. The Hub renders into it, Marketplace included, so moggtify.js hides the Marketplace's own top-bar icon.
 6. **Listen together** talks to a small lobby server ([`together/`](together/README.md), a Cloudflare Worker) over a WebSocket. The server only shares the lobby's state; every listener's Spotify plays the music itself, and Moggtify keeps everyone on the same song and second. When the queue is empty, the server asks one listener's Moggtify for similar songs, which it gets from Spotify. Audio files a listener adds go piece by piece from their Moggtify through the server to the others, who play them from memory.
-7. **The update helper** (`Moggtify.exe --background`) starts when you log in, notices within seconds when a Spotify update replaced the patched client, and re-applies everything as soon as nothing is playing. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused. For Listen together it also reads songs from Spotify's Local Files, which a page can't: audio files only, and only from Downloads, Music and the folders of songs in Spotify's list.
+7. **The update helper** (`Moggtify.exe --background`) starts when you log in, notices within seconds when a Spotify update replaced the patched client, and re-applies everything as soon as nothing is playing. It also looks for new Moggtify releases and installs them (see [How do Moggtify updates work?](#faq)). Spotify talks to it over `127.0.0.1` only, with a random per-install token; requests from any other website are refused. For Listen together it also reads songs from Spotify's Local Files, which a page can't: audio files only, and only from Downloads, Music and the folders of songs in Spotify's list. And it converts files that Spotify's browser can't play: a second Moggtify without a window reads them with WebView2 and writes WebM or Ogg, in a temporary folder that's removed right after.
 
 <details>
 <summary><b>Where things live</b></summary>
@@ -323,6 +324,7 @@ On Linux the window is a page that the program serves on `127.0.0.1` with a rand
 | `Moggtify.exe --uninstall` | Opens the loader in Remove mode (used by Windows Settings). |
 | `Moggtify.exe --uninstall --quiet` | Uninstalls without a window. |
 | `Moggtify.exe --background` | Runs the update helper (started at login). |
+| `Moggtify.exe --convert <file> <new file> <bytes>` | Makes a video or M4A file playable in Spotify, with that many bytes at most (started by the update helper; not on Linux). |
 | `Moggtify.exe --apply-update --from <old exe>` | Installs a downloaded update over the running version (started by the updater). |
 | `Moggtify.exe --dump-extension <file>` | Writes the in-Spotify bundle to a file (development). |
 | `Moggtify.exe --dump-update <file>` | Writes the update that Moggtify can load inside Spotify (a release file). |
@@ -344,7 +346,7 @@ cd moggtify
 For Linux, on any system with Go:
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/Moggtify-linux-amd64 ./src
 ```
 
 `build.ps1` draws the icons if they're missing (`tools/make-icon.ps1`), installs [go-winres](https://github.com/tc-hib/go-winres) if needed to embed icon, manifest and version info, then builds a static GUI binary without a console (`CGO_ENABLED=0`, `-trimpath -ldflags "-s -w -H windowsgui"`).
@@ -370,7 +372,7 @@ $env:MOGG_SANDBOX     = "1"
 $env:MOGG_SPOTIFY_DIR = "D:\mogg-sandbox\Spotify"    # copy of an un-modded %APPDATA%\Spotify
 $env:SPICETIFY_CONFIG = "D:\mogg-sandbox\spicetify"  # holds config-xpui.ini
 $env:SPICETIFY_STATE  = "D:\mogg-sandbox\state"      # Spicetify's backups
-go test -run SandboxPatch -v
+go test -run SandboxPatch -v ./src
 ```
 
 > [!WARNING]
@@ -399,17 +401,19 @@ The first command writes a preview to open in any browser; add a query such as `
 ```text
 assets.go           embeds runtime/, ui/ and winres/icon-256.png for the Go binary
 src/                Go application source (main.go, app.go, engine.go, catalog.go,
-                    updater.go, webui.go, cli.go, bridge.go, localfiles.go, sharing.go,
+                    updater.go, webui.go, cli.go, bridge.go, localfiles.go, convert.go, sharing.go,
                     spotify.go, spotifyfind.go, setup.go, watcher.go, paths.go,
                     userscript.go, *_windows.go, *_linux.go, *_test.go)
 ui/index.html       the loader UI: one self-contained HTML file, embedded into the exe
 runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.js (Listen together),
-                    tags.js (title, artist and cover of audio files),
+                    tags.js (title, artist and cover of audio files), opus.js (writes Ogg files),
+                    convert.js + convert.html (make MP4 and M4A files playable; they run in the helper),
                     boot.js (starts an update that was loaded inside Spotify),
                     themes.json (designs), extensions.json + extensions/*.js (extras), app/ (the Moggtify page),
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
-tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, check-wheel.mjs, linux-e2e.sh,
+tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, check-convert.mjs, check-wheel.mjs,
+                    linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
                     check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)

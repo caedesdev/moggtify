@@ -270,6 +270,7 @@ func runtimeCode() []byte {
 	}
 	// Listen together: its own files, but part of the runtime (adds a hub tab).
 	add("tags", "runtime/tags.js")
+	add("opus", "runtime/opus.js")
 	add("together", "runtime/together.js")
 	for _, x := range extrasCatalog() {
 		add(x.ID, "runtime/extensions/"+x.ID+".js")
