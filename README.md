@@ -250,7 +250,7 @@ No. Moggtify doesn't block or skip ads and doesn't unlock Premium features. It c
 
 <br>
 
-Spotify has no switch for this. Moggtify uses a setting that Spotify's player understands but doesn't offer, so a Spotify update can end it at any time. That's why Moggtify checks whether the song really runs at the speed you picked. If it doesn't, everything goes back to normal, and Moggtify tells you.
+Spotify has no switch for this. Moggtify uses a setting that Spotify's player understands but doesn't offer, so a Spotify update can end it at any time. That's why Moggtify checks whether the song really runs at the speed you picked. If it doesn't, everything goes back to normal, and Moggtify tells you. It works for songs, not for podcasts, videos and your own files.
 
 </details>
 
