@@ -8,6 +8,8 @@ No Spotify audio goes through it. Everyone plays Spotify's songs in their own Sp
 - what is playing, and from which second
 - the queue, and the similar songs that come after it
 
+It also serves the page behind an invite link (see **Invite links** below).
+
 Moggtify does the rest. It starts the same song at the same position for everyone and keeps everyone within about a second of each other.
 
 The one exception is audio files a listener adds from their own PC. The server passes those on, piece by piece, to the others in the lobby and keeps none of it (see **Files** below).
@@ -23,9 +25,9 @@ npx wrangler login     # signs in to Cloudflare once, in the browser
 npx wrangler deploy
 ```
 
-`deploy` prints the server's address, for example `https://moggtify-together.<your-subdomain>.workers.dev`. Put that address into `TogetherServer` in [`paths.go`](../paths.go), with `wss://` instead of `https://`, then build Moggtify. Builds without an address don't show the Together tab.
+`deploy` prints the server's address, for example `https://moggtify-together.<your-subdomain>.workers.dev`. Put that address into `TogetherServer` in [`paths.go`](../src/paths.go), with `wss://` instead of `https://`, then build Moggtify. Builds without an address don't show the Together tab.
 
-When the server is up, `https://<address>/v1/health` answers with `{"ok":true,…,"protocol":3,"features":["files","autoplay"]}`. Deploy the server before releasing a Moggtify that needs a newer protocol: older Moggtify versions keep working with a newer server.
+When the server is up, `https://<address>/v1/health` answers with `{"ok":true,…,"protocol":3,"features":["files","autoplay","invites"]}`. Deploy the server before releasing a Moggtify that needs a newer protocol: older Moggtify versions keep working with a newer server.
 
 The server runs on Cloudflare's free plan (SQLite-backed Durable Objects). A few lobbies of friends use only a small share of its daily limits. [Cloudflare's pricing page](https://developers.cloudflare.com/durable-objects/platform/pricing/) has the exact numbers.
 
@@ -51,6 +53,7 @@ tools/preview/spotify.html?hub=together&who=Bob&lobby=local
 - `&radio=off` switches the song radio off, so similar songs come from the artists.
 - `&helper=off` is a PC where Moggtify's helper isn't running: Local Files can't be read.
 - `&device=Laptop` and `&jam=Max` tie that person to another device or a Spotify Jam.
+- `&link=<code>` is a Spotify that was opened with an invite link.
 
 To try files, click or right-click a song in Local Files, or drop an audio file on the Together tab.
 
@@ -63,8 +66,8 @@ localStorage.setItem("moggtify:together-server", "wss://…")
 ## Tests
 
 ```powershell
-npm test                                   # the lobby rules in src/room.js; no server needed
-node scripts/e2e.mjs ws://127.0.0.1:8787   # 20 checks against a running server
+npm test                                   # the lobby rules and the invite page; no server needed
+node scripts/e2e.mjs ws://127.0.0.1:8787   # 21 checks against a running server
 ```
 
 ## How it works
@@ -72,11 +75,13 @@ node scripts/e2e.mjs ws://127.0.0.1:8787   # 20 checks against a running server
 | File | What it does |
 |---|---|
 | `src/room.js` | The lobby rules as plain functions with no Cloudflare code: members, host, queue (with playlists added as one entry), the "Then from" list, similar songs, playback state, timers. |
-| `src/worker.js` | The routes (`/v1/create`, `/v1/join/<code>`, `/v1/health`), the Durable Object, WebSockets with hibernation, the rate limits, passing files on. |
-| `test/room.test.js` | Unit tests for `room.js`. |
+| `src/invite.js` | The page behind an invite link, for every device and for lobbies that are full or over. |
+| `src/worker.js` | The routes (`/v1/create`, `/v1/join/<code>`, `/v1/health`, `/j/<code>`), the Durable Object, WebSockets with hibernation, the rate limits, passing files on. |
+| `test/*.test.js` | Unit tests for `room.js` and `invite.js`. |
 | `scripts/e2e.mjs` | End-to-end test over real WebSockets. |
 
 - **Codes** are 6 letters and digits. Characters that look alike (0/O, 1/I/L) are left out. Each lobby's Durable Object is named after its code.
+- **Invite links** are `https://<address>/j/<code>`. The page opens `spotify:app:moggtify:join:<code>`, which Spotify turns into its page `/moggtify/join/<code>`. That's Moggtify's page, and Moggtify joins the lobby. The web player gets `https://open.spotify.com/#moggtify=<code>` instead. The page shows the host's name, but the preview in a chat doesn't. Moggtify offers links only if the server says `invites`.
 - **Time.** The server stores `play = { paused, pos, at }`: at server time `at`, the song was at `pos` milliseconds. While somebody has paused it, `by` is their member id, so that the others can be told who it was. Clients estimate the server's clock with pings and work out where the song is now.
 - **Song ends** run on a Durable Object alarm, so the lobby moves on even while every client is playing an ad.
 - **Playlists as one entry.** An `add` can name where its songs come from (`from: { uri, name, image }`). The songs then share a group id `g`, and the state lists the group under `groups`, so the queue shows one entry for the whole playlist. `play` and `remove` take `g` to act on the whole group. A group goes away once none of its songs is queued or playing.

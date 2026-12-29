@@ -34,6 +34,8 @@
     timestamp: Date.now(),
   };
   let volume = 0.6;
+  const followers = []; // who listens for page changes
+  const linked = new URLSearchParams(location.search).get("link"); // ?link=<code>: opened with an invite link
 
   const S = (window.Spicetify = {
     Player: {
@@ -46,7 +48,7 @@
       getProgress: () => data.positionAsOfTimestamp, getDuration: () => data.item.duration.milliseconds,
       isPlaying: () => !data.isPaused,
     },
-    Platform: { History: { push(p) { navigate(p); }, goBack() { navigate("/"); }, listen() {}, location: { pathname: "/" } } },
+    Platform: { History: { push(p) { navigate(p); }, replace(p) { navigate(p); }, goBack() { navigate("/"); }, listen(fn) { followers.push(fn); return () => followers.splice(followers.indexOf(fn), 1); }, location: { pathname: linked ? "/moggtify/join/" + linked : "/" } } },
     Config: { version: "2.42.0", custom_apps: ["marketplace", "lyrics-plus", "moggtify"], extensions: ["moggtify.js"] },
     showNotification(t) { console.log("[mock] notification", t); },
     PopupModal: { display() {}, hide() {} },
@@ -78,17 +80,24 @@
     window.webpackChunkclient_web = { push: ([ids, mods, runtime]) => { if (runtime) runtime(req); } };
   })();
 
-  // Routes: "/moggtify" mounts the Moggtify page into the main view, the way
-  // the custom app (runtime/app/index.js) does in Spotify.
+  // Routes: "/moggtify" and everything below it mounts the Moggtify page into
+  // the main view, the way the custom app (runtime/app/index.js) does in
+  // Spotify. An invite link ends up at /moggtify/join/<code>.
   let host = null, stash = null;
+  const ours = (p) => /^\/moggtify(\/|$)/.test(p);
   function navigate(p) {
     console.log("[mock] navigate", p);
     S.Platform.History.location.pathname = p;
+    show(p);
+    for (const fn of followers.slice()) fn({ pathname: p }, "PUSH");
+  }
+  function show(p) {
+    if (host && ours(p)) return; // the same page stays
     const main = document.querySelector(".Root__main-view");
     const M = window.Moggtify;
     if (host) { if (M) M.page.unmount(host); host.remove(); host = null; if (stash) { main.append(...stash); stash = null; } main.classList.remove("app"); }
-    document.querySelectorAll("[data-route]").forEach((b) => b.classList.toggle("on", b.dataset.route === p));
-    if (p === "/moggtify" && main && M) {
+    document.querySelectorAll("[data-route]").forEach((b) => b.classList.toggle("on", b.dataset.route === (ours(p) ? "/moggtify" : p)));
+    if (ours(p) && main && M) {
       stash = Array.from(main.childNodes);
       stash.forEach((n) => n.remove());
       host = document.createElement("div");
@@ -122,6 +131,7 @@
       } });
     } else if (p !== "/") document.title = "navigated " + p;
   }
+  if (linked) window.addEventListener("load", () => show(S.Platform.History.location.pathname));
 
   // ?upd=<scenario> fakes the background helper (bridge) or, with a "gh-"
   // prefix, GitHub only: available | downloading | ready | restart | error |

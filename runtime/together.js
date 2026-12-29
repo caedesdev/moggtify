@@ -146,6 +146,11 @@
     const s = String(v == null ? "" : v).toUpperCase().replace(/[\s-]/g, "");
     return s.length === 6 && [...s].every((c) => CODE_CHARS.includes(c)) ? s : "";
   }
+  // The code on its own, or anywhere in an invite link (see "Invite links").
+  function codeIn(v) {
+    const m = /(?:\/j\/|\/join\/|:join:|[#&]moggtify=)([^/?#&\s]+)/.exec(String(v == null ? "" : v));
+    return normCode(m ? m[1] : v);
+  }
   function readJSON(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (_) { return null; } }
   function writeJSON(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
   const toast = (m, ms) => { if (m) M.toast(m, ms); };
@@ -448,6 +453,7 @@
     sync: "",       // ok | loading | ad | hold | unavailable | file | waiting | blocked
     files: false,   // the lobby server passes files on
     autoplay: false, // …and goes on with similar songs
+    invites: false,  // …and has a page for invite links
   };
   const views = new Set();
   function emit(kind = "state") {
@@ -530,7 +536,7 @@
     open("/v1/create");
   }
   function join(code, quiet) {
-    const c = normCode(code);
+    const c = codeIn(code);
     if (!c) { T.note = "That code doesn't look right: it's 6 letters and numbers, like K7Q-M2P."; emit(); return false; }
     if (T.status !== "idle") return false;
     Object.assign(T, { note: "", status: quiet ? "reconnecting" : "connecting", code: c });
@@ -545,6 +551,43 @@
     end("left");
     const t = tied();
     toast("You left the lobby" + (t ? ". " + t.note : ""), t ? 5000 : 2400);
+  }
+
+  /* ---- Invite links ---- */
+  // <lobby server>/j/<code> is a small web page (together/src/invite.js). It
+  // opens Spotify at Moggtify's page /moggtify/join/<code>, or the web player
+  // with #moggtify=<code>. Either way you end up in that lobby.
+
+  let invite = ""; // the lobby a link leads to, while you're still in another one
+  let linked = null; // the code of a link this page was opened with ("": a broken one)
+  const inviteLink = () => serverURL().replace(/^ws/i, "http") + "/j/" + T.room.code;
+  const router = () => { const P = (spice() || {}).Platform; return (P && P.History) || null; };
+
+  function openInvite(code) {
+    M.hub.open("together");
+    if (!code) { toast("That invite link isn't complete. Ask your friend to copy it again.", 4000); return; }
+    if (T.code === code && T.status !== "idle") { if (T.status === "live") toast("You're already in this lobby"); return; }
+    if (T.status === "live") { invite = code; emit(); return; } // you choose, see inviteView
+    if (T.status !== "idle") end("left");
+    join(code);
+  }
+  // The address turns back into the plain page at once: going back or
+  // reloading must not join again.
+  function followLink() {
+    const H = router(), at = String((H && H.location && H.location.pathname) || "");
+    if (at.startsWith(M.page.path + "/join/")) {
+      linked = codeIn(at);
+      try { H.replace(M.page.path); } catch (e) { warn("address", e); }
+    }
+    if (linked == null) return false;
+    const code = linked;
+    linked = null;
+    openInvite(code);
+    return true;
+  }
+  if (/[#&]moggtify=/.test(location.hash)) { // read before the web player looks at its address
+    linked = codeIn(location.hash);
+    try { window.history.replaceState(window.history.state, "", location.pathname + location.search); } catch (_) {}
   }
 
   function onMessage(data) {
@@ -581,6 +624,7 @@
     const can = Array.isArray(m.features) ? m.features : [];
     T.files = can.includes("files");
     T.autoplay = can.includes("autoplay");
+    T.invites = can.includes("invites");
     asked = 0;
     resetTransfers(); // what was on its way when the line dropped is lost: asked for again
     // Clock: a few quick pings now, then one every 15 seconds.
@@ -597,7 +641,7 @@
     clearInterval(loopTimer); loopTimer = setInterval(() => sync(), 1000);
     if (fresh) {
       if (creating) {
-        toast("Lobby " + fmtCode(T.code) + " is open: share the code", 3500);
+        toast("Lobby " + fmtCode(T.code) + " is open: invite your friends", 3500);
         setTimeout(adoptLocal, 400); // what you were listening to keeps going, now for everyone
       } else toast((rejoining ? "Back in lobby " : "You're in lobby ") + fmtCode(T.code));
     }
@@ -702,7 +746,7 @@
     disengage();
     Object.assign(T, { status: "idle", room: null, you: "", code: "", sync: "", note: NOTES[reason] || "" });
     clearTimeout(armed && armed.timer); armed = null;
-    welcomed = false; creating = false; rejoining = false; hold = false; pending = null; adopt = null; lastQid = null; settle = null; lastMenu = null; adds.length = 0; openGroups.clear();
+    welcomed = false; creating = false; rejoining = false; invite = ""; hold = false; pending = null; adopt = null; lastQid = null; settle = null; lastMenu = null; adds.length = 0; openGroups.clear();
     failed.clear(); told.clear();
     resetTransfers();
     dropJobs();
@@ -710,7 +754,7 @@
     hideFile();
     for (const fid of Array.from(have.keys())) forget(fid);
     mine.clear(); missing.clear(); blobs.clear(); videos.clear(); wantSave.clear();
-    recent.length = 0; T.files = false; T.autoplay = false; asked = 0; readyFor = null; blocked = false;
+    recent.length = 0; T.files = false; T.autoplay = false; T.invites = false; asked = 0; readyFor = null; blocked = false;
     if (reason !== "expired_offline") { writeJSON(LOBBY_KEY, null); writeJSON(FILES_KEY, null); }
     if (wasIn && (reason === "left" || reason === "kicked")) hush(song, starting);
     wasTogether = wasIn;
@@ -2280,6 +2324,21 @@
     M.copy(fmtCode(T.room.code));
     toast("Code copied: " + fmtCode(T.room.code));
   }
+  function copyInvite() {
+    if (!T.room) return;
+    M.copy(inviteLink());
+    toast("Invite link copied. Send it to your friends.", 3500);
+  }
+
+  // A link was clicked while you're in a lobby: that one doesn't just go.
+  function inviteView() {
+    if (!invite) return null;
+    const answer = (go) => { const code = invite; invite = ""; if (go) { leave(); join(code); } else emit(); };
+    return el("div", { class: "mogg-cfg-warn mogg-tg-tied" }, el("span", { html: M.icons.info }),
+      el("span", null, "You opened an invite to lobby " + fmtCode(invite) + ". Leave this lobby and go there?"),
+      el("button", { type: "button", class: "mogg-btn mogg-cfg-main", onclick: () => answer(true) }, "Switch"),
+      el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost", onclick: () => answer(false) }, "Stay"));
+  }
 
   function tiedView() {
     const t = tied();
@@ -2313,11 +2372,11 @@
       el("div", { class: "mogg-tg-start" },
         el("div", { class: "mogg-tg-card" },
           el("b", null, "Start a lobby"),
-          el("p", null, "You get a code to share with your friends."),
+          el("p", null, "You get a link to share with your friends."),
           el("button", { type: "button", class: "mogg-btn primary", disabled: !server || busy, onclick: create }, creating ? "Opening …" : "Start lobby")),
         el("form", { class: "mogg-tg-card", onsubmit: go },
           el("b", null, "Join a lobby"),
-          el("p", null, "Got a code from a friend? Enter it here."),
+          el("p", null, "Click your friend's link, or enter the code here."),
           el("div", { class: "mogg-tg-join" }, input,
             el("button", { type: "submit", class: "mogg-btn mogg-cfg-main", disabled: !server || busy }, T.status === "connecting" && !creating ? "Joining …" : "Join")))),
       el("p", { class: "mogg-tg-foot" }, "Everyone in the lobby needs Moggtify. Free listeners still hear Spotify's ads and jump back in right after."));
@@ -2508,7 +2567,9 @@
         el("div", { class: "mogg-tg-faces" },
           el("span", { class: "mogg-tg-stack" }, online.slice(0, 5).map(face)),
           el("span", null, online.length <= 1 ? "Just you so far" : online.length + " listening")),
+        T.invites ? el("button", { type: "button", class: "mogg-btn mogg-cfg-main mogg-tg-invite", onclick: copyInvite }, "Copy invite link") : null,
         el("button", { type: "button", class: "mogg-btn mogg-cfg-ghost mogg-tg-leave", onclick: leave }, el("span", { class: "i", html: IC.leave }), "Leave")),
+      inviteView(),
       tiedView(),
       nowView(r),
       queueView(r),
@@ -2538,6 +2599,10 @@
         const v = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
         const f = v.length > 3 ? v.slice(0, 3) + "-" + v.slice(3) : v;
         if (input.value !== f) input.value = f;
+      },
+      onpaste: (e) => { // a whole invite link works too
+        const c = codeIn(e.clipboardData && e.clipboardData.getData("text"));
+        if (c) { e.preventDefault(); input.value = fmtCode(c); }
       },
     });
     let tie = "";
@@ -2601,6 +2666,7 @@
 .mogg-tg .mogg-cfg-warn{margin:0}
 .mogg-tg-tied>span+span{flex:1 1 170px;min-width:0}
 .mogg-tg-tied .mogg-btn{flex:none;margin-left:auto}
+.mogg-tg-tied .mogg-btn+.mogg-btn{margin-left:0}
 
 .mogg-tg-head{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:16px 18px;border-radius:14px;background:linear-gradient(115deg,rgba(var(--mh-accent-rgb),.18),rgba(var(--mh-accent-rgb),.04) 60%,var(--mh-fill));box-shadow:inset 0 0 0 1px rgba(var(--mh-accent-rgb),.22)}
 .mogg-tg-k{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mh-sub)}
@@ -2738,8 +2804,11 @@
     }
     setInterval(badge, 3000);
     (async () => { for (let i = 0; i < 60 && !addMenu(); i++) await M.sleep(1000); })(); // Spicetify may add its menu API a little later
-    // Back into last time's lobby after a restart.
+    // An invite link counts first, then last time's lobby after a restart.
+    const H = router();
+    if (H && typeof H.listen === "function") { try { H.listen(() => setTimeout(followLink, 0)); } catch (e) { warn("links", e); } }
     const saved = readJSON(LOBBY_KEY);
+    if (followLink()) return;
     if (saved && normCode(saved.code) && Date.now() - (saved.at || 0) < REJOIN_MS && serverURL()) join(saved.code, true);
     else if (saved) writeJSON(LOBBY_KEY, null);
   }

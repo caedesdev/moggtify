@@ -667,6 +667,12 @@ export function relayHead(room, from, head) {
 const CONTEXT_PREVIEW = 25;
 const AUTO_PREVIEW = 5;
 
+// What the page behind an invite link gets to know (see invite.js).
+export function invitation(room) {
+  const host = room.members.find((m) => m.id === room.host);
+  return { host: host ? host.name : "", full: room.members.length >= LIMITS.members };
+}
+
 // What listeners get. Keys and the ban list never leave the server; the
 // queue and the lists after it only when they changed.
 export function publicState(room, lists) {

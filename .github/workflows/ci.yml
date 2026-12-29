@@ -57,6 +57,9 @@ jobs:
       - name: Check the volume wheel
         run: node tools/check-wheel.mjs
 
+      - name: Check invite links
+        run: node tools/check-invite.mjs
+
       - name: Check Moggtify Web
         run: |
           go run ./src --dump-userscript dist/moggtify.user.js

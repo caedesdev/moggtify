@@ -128,7 +128,7 @@ After Install, Spotify restarts with Moggtify. In the top bar, there's a new **M
 - **Design Studio.** Make your own: pick a background and an accent, choose a style and effects, and Moggtify builds a complete, always-readable palette around them, live in Spotify while you edit. Save up to 24 designs and share any of them as a short `mogg:` code.
 - **Extras.** Small add-ons you switch on and off live: Stage (cinematic full-screen now playing, <kbd>F8</kbd>), Vibe Glow (the accent color follows the cover), Ambient (soft album-art glow behind the app), Smart Skip (skips live, sped-up, slowed or remix versions), Wheel Volume (scroll over the player bar) and Clean UI (hides upgrade buttons and banners).
 - **Marketplace.** The full Spicetify Marketplace, right inside Moggtify, so it needs no icon of its own in the top bar: browse, search and install community themes, extensions, snippets and apps. Below it, folded away, every extension and app Moggtify set up and where to find it.
-- **Together.** Listen with friends, no Premium needed. Start a lobby, share its 6-character code, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own files work too: songs from Spotify's Local Files, and music and videos from your PC. When the queue is empty, similar songs keep playing. See [How does Listen together work?](#faq)
+- **Together.** Listen with friends, no Premium needed. Start a lobby, send your friends the invite link, and everyone hears the same song at the same second, each in their own Spotify. Everyone can add songs, albums and playlists to the lobby's queue (right-click, **Add to lobby**); a playlist shows up as one entry you can open. Your own files work too: songs from Spotify's Local Files, and music and videos from your PC. When the queue is empty, similar songs keep playing. See [How does Listen together work?](#faq)
 - **Config.** Back up your whole setup (designs, your own designs, extras, extensions and apps) as a JSON file, restore it, or import a friend's. Import or export everything or just one part; drop a file anywhere on the tab or paste a code with <kbd>Ctrl</kbd>+<kbd>V</kbd>. You see what changes before anything happens, and private data is never exported.
 - **Updates.** Which version you run, what's new, and how Moggtify updates itself: *Automatic*, *Ask me* or *Off*.
 
@@ -236,7 +236,7 @@ No. Moggtify doesn't block or skip ads and doesn't unlock Premium features. It c
 
 No Premium needed, but everyone in the lobby needs Moggtify.
 
-- **Start a lobby** in the Hub's **Together** tab and share the code. Your friends enter it under **Join a lobby**.
+- **Start a lobby** in the Hub's **Together** tab, click **Copy invite link** and send it to your friends. The link opens Spotify and puts them in the lobby; whoever doesn't have Moggtify yet finds the download there. The lobby's 6-character code works too: enter it under **Join a lobby**.
 - **Use Spotify as usual.** Clicking a song, album or playlist plays it for the whole lobby. Right-click a song, album or playlist and choose **Add to lobby** (Spotify's own **Add to queue** works too) to put it in the lobby's queue, where a playlist shows up as one entry with its cover. The tab shows what's playing, what's next and who's listening.
 - **The music goes on.** When the queue is empty, the lobby plays songs like the last ones, from Spotify's song radio. After a file of your own, Moggtify searches Spotify for its title to find something similar. The host can switch this off on the tab.
 - **Play your own files.** Right-click Spotify's **Local Files**, or a song in it, and choose **Add to lobby**; clicking a song there plays it for everyone. You can also click **Add a file** under *Up next*, or drop music and videos on the tab. MP3, M4A, OGG, WAV, FLAC, MP4, MOV and WebM work, up to 40 MB each. WAV and FLAC files may have up to 100 MB, and on Windows MP4, MOV and M4A files up to 2 GB, because Moggtify makes them smaller for the trip. Files join the queue like songs, with title and artist from their tags or name, and everyone hears them at the same second. While a file plays, Spotify's own player shows it to everyone, with its cover, title, artist and time, and the buttons and the time bar there move the file.
@@ -245,7 +245,7 @@ No Premium needed, but everyone in the lobby needs Moggtify.
 - **Spotify Free works.** You still hear Spotify's ads, and Moggtify puts you back in sync right after. The same happens after a dropped connection or a Spotify restart.
 - **Leaving** stops the lobby's song for you. If Spotify itself still ties you to someone, in a Jam or because it plays on another device, the tab says so and has a button to end that.
 
-Each person plays Spotify's music in their own Spotify; Spotify's audio is never streamed. Only files you add yourself go to the others: piece by piece through the lobby server, which passes them on without storing them. They stay on your PC, so stay in the lobby until they've played; when you leave, your files leave the queue with you. A small lobby server keeps only what's playing, the queue and who's in the lobby (Spotify display name and profile picture), and deletes all of it when the lobby ends. Details: [together/README.md](together/README.md).
+Each person plays Spotify's music in their own Spotify; Spotify's audio is never streamed. Only files you add yourself go to the others: piece by piece through the lobby server, which passes them on without storing them. They stay on your PC, so stay in the lobby until they've played; when you leave, your files leave the queue with you. A small lobby server keeps only what's playing, the queue and who's in the lobby (Spotify display name and profile picture), and deletes all of it when the lobby ends. Whoever has the invite link sees the host's name on its page. Details: [together/README.md](together/README.md).
 
 </details>
 
@@ -413,7 +413,7 @@ runtime/            runs inside Spotify: moggtify.js (Hub + updates), together.j
                     web/shim.js (Moggtify Web: finds Spotify's player and services in the web player)
 together/           the lobby server for Listen together: a Cloudflare Worker, one Durable Object per lobby
 tools/              make-icon.ps1, check-designs.mjs (design + contrast check), check-tags.mjs, check-convert.mjs, check-wheel.mjs,
-                    linux-e2e.sh,
+                    check-invite.mjs (invite links), linux-e2e.sh,
                     check-userscript.mjs + web-check.mjs (Moggtify Web),
                     check-update.mjs + publish-update.sh (updates from inside Spotify),
                     preview/ (mock bridge, mock Spotify player, preview build, headless screenshots)

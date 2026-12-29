@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.12.0
+
+- Listen together: **invite links**. Click **Copy invite link** in your lobby and send it to your friends. The link opens Spotify and puts them right in the lobby, without typing a code. Whoever doesn't have Moggtify yet finds the download there.
+- The links work on Windows and Linux, and in the web player with Moggtify Web. Your friends need this version, too. With an older one they still get in with the code.
+- If you're in a lobby already, a link asks before you switch. Pasting a link into the code field works as well.
+
 ## 1.11.0
 
 - Listen together: **MP4, MOV and M4V videos now play right in Spotify**, with picture and sound. Spotify can't play them itself, so Moggtify converts them on your PC when you add them. *Up next* shows how far it is, and the music goes on meanwhile. A song's video takes about 20 seconds with a recent graphics card, a minute or two without.

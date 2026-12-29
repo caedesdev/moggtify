@@ -1092,6 +1092,8 @@
     const H = history();
     return !!(H && typeof H.push === "function" && tryCall(() => H.push(path)));
   }
+  // On our way there already, for example through an invite link.
+  const onPage = () => { const H = history(); return ((H && H.location && H.location.pathname) || "") === PAGE; };
   let pageSeen = false;
   function pageAvailable() {
     if (pageSeen) return true;
@@ -2578,7 +2580,7 @@
       const t = tabId(tab);
       if (t) this.tab = t;
       if (this.view) { this.view.select(this.startTab(), { focus: true }); return; }
-      if (pageAvailable() && navigate(PAGE)) return;
+      if (pageAvailable() && (onPage() || navigate(PAGE))) return;
       this.openDialog();
     },
     select(tab, opts) { if (this.view) this.view.select(tab, opts); else this.open(tab); },

@@ -3,6 +3,7 @@
 // GET /v1/create        WebSocket: opens a new lobby with a fresh code
 // GET /v1/join/<code>   WebSocket: joins a lobby
 // GET /v1/health        {"ok":true}
+// GET /j/<code>         the page behind an invite link (invite.js)
 //
 // Every lobby is one Durable Object, named after its code: it holds the
 // lobby, talks to everyone in it and sleeps (hibernates) between messages,
@@ -13,12 +14,13 @@
 // a file is ever stored here.
 
 import { DurableObject } from "cloudflare:workers";
+import { invitePage } from "./invite.js";
 import {
-  MAX_PIECE, PROTOCOL, apply, createRoom, fileOwner, join, makeCode, makePiece, nextWake, normCode,
+  MAX_PIECE, PROTOCOL, apply, createRoom, fileOwner, invitation, join, makeCode, makePiece, nextWake, normCode,
   publicState, readPiece, relayHead, setOffline, tick,
 } from "./room.js";
 
-const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files", "autoplay"] };
+const SERVICE = { ok: true, service: "moggtify-together", protocol: PROTOCOL, features: ["files", "autoplay", "invites"] };
 const MAX_MESSAGE = 64 * 1024;
 const FILE_BYTES_PER_HOUR = 4 * 1024 ** 3; // passed on per lobby, all listeners together
 
@@ -48,6 +50,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/v1/health")) return json(SERVICE);
+
+    const invite = /^\/j\/([^/]*)\/?$/.exec(url.pathname);
+    if (invite && (request.method === "GET" || request.method === "HEAD")) {
+      const code = normCode(invite[1]);
+      const lobby = code ? await env.LOBBY.get(env.LOBBY.idFromName(code)).invitation() : null;
+      const page = invitePage({ code, lobby, agent: request.headers.get("User-Agent"), nonce: crypto.randomUUID() });
+      return new Response(request.method === "HEAD" ? null : page.html, { status: page.status, headers: page.headers });
+    }
 
     const upgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
     if (url.pathname === "/v1/create") {
@@ -126,6 +136,8 @@ export class Lobby extends DurableObject {
     server.serializeAttachment({ member: "" });
     return new Response(null, { status: 101, webSocket: client });
   }
+
+  invitation() { return this.room ? invitation(this.room) : null; }
 
   send(ws, msg) {
     try { ws.send(typeof msg === "string" ? msg : JSON.stringify(msg)); } catch (_) {}

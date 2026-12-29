@@ -1,8 +1,8 @@
 // End-to-end check against a running lobby server.
 //   npx wrangler dev --port 8787        (in another terminal)
 //   node scripts/e2e.mjs ws://127.0.0.1:8787
-// Several fake listeners create, join, queue, pause, find similar songs, pass
-// a file on, get kicked and leave.
+// Several fake listeners create, invite, join, queue, pause, find similar
+// songs, pass a file on, get kicked and leave.
 import assert from "node:assert/strict";
 import { makePiece, readPiece } from "../src/room.js";
 
@@ -59,7 +59,8 @@ function client(path, name, k) {
 let step = 0;
 const ok = (what) => console.log(String(++step).padStart(2, " ") + ". ok  " + what);
 
-const health = await fetch(BASE.replace(/^ws/, "http") + "/v1/health").then((r) => r.json());
+const HTTP = BASE.replace(/^ws/, "http");
+const health = await fetch(HTTP + "/v1/health").then((r) => r.json());
 assert.equal(health.ok, true);
 ok("health");
 
@@ -77,6 +78,18 @@ const wb = await B.next("welcome");
 assert.equal(wb.state.members.length, 2);
 await A.state((s) => s.members.length === 2);
 ok("join with a typed code (lower case, dash)");
+
+const page = async (path) => { const r = await fetch(HTTP + path, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" } }); return { status: r.status, type: r.headers.get("content-type"), html: await r.text() }; };
+const inv = await page("/j/" + code.toLowerCase());
+assert.equal(inv.status, 200);
+assert.match(inv.type, /^text\/html/);
+assert.ok(inv.html.includes("<h1>Alice wants to listen with you</h1>") && inv.html.includes("spotify:app:moggtify:join:" + code));
+for (const [path, title] of [["/j/ZZZZZZ", "This lobby has ended"], ["/j/abc", "This link isn&#39;t complete"]]) {
+  const p = await page(path);
+  assert.equal(p.status, 404);
+  assert.ok(p.html.includes("<h1>" + title + "</h1>") && !p.html.includes("<script"));
+}
+ok("invite link → a page that opens Alice's lobby in Spotify");
 
 const X = client("/v1/join/ZZZZZZ", "Nobody", key("x"));
 const nf = await X.next("error");
