@@ -167,7 +167,7 @@ It sits in Spotify's top bar. The Marketplace has no icon of its own there anymo
 
 <br>
 
-The update helper checks GitHub for a new release shortly after you log in and every 6 hours after that. What happens next depends on the mode you picked in the Hub (**Updates** tab) or in the loader's footer:
+The update helper checks GitHub for a new release shortly after you log in and every 30 minutes after that. What happens next depends on the mode you picked in the Hub (**Updates** tab) or in the loader's footer:
 
 - **Automatic** (default): the new `Moggtify.exe` is downloaded, checked against the release's SHA-256 checksum and installed in the background. A notification in the top-right corner of Spotify tells you when it's done; Spotify picks up the new version on its next restart, or right away when you click **Restart**.
 - **Ask me**: the notification says a new version is out, with **Update now** and **Later**.

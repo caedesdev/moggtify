@@ -1639,6 +1639,11 @@
     }
     return out;
   }
+  // Why Spotify didn't restart, with a way out at the end.
+  function restartTrouble(why) {
+    const s = why.charAt(0).toUpperCase() + why.slice(1) + (/[.!?]$/.test(why) ? "" : ".");
+    return /Repair/.test(s) ? s : s + " Still stuck? Open the Moggtify app and click Repair.";
+  }
   function openExternal(url) {
     if (!/^https:\/\//.test(String(url || ""))) return;
     const a = el("a", { href: url, target: "_blank", rel: "noopener noreferrer", style: { display: "none" } });
@@ -1654,8 +1659,10 @@
     asked: 0,       // when we last asked GitHub
     port: 0,
     misses: 0,
-    action: "",     // what the user started here: update | restart | check
+    action: "",     // what the user started here: update | check
     actionError: "",
+    restarting: 0,  // Spotify is about to restart: when we last knew that
+    restartError: "", // …and why it didn't
     timer: 0,
     sig: "",
 
@@ -1815,6 +1822,8 @@
         notes: rel && (!installed || rel.version === installed) ? rel.notes || "" : "",
         url: (rel && rel.url) || (REPO ? REPO + "/releases/latest" : ""),
         progress: Math.max(0, Math.min(1, +(here || st || {}).progress || 0)),
+        restarting: !!this.restarting, restartError: this.restartError,
+        lastRestart: (st && st.restartError) || "", // for the report: Spotify may have restarted all the same
         error: this.actionError || (st && st.state === "error" ? st.error || "" : "") || (lu && lu.error && lu.to === (rel && rel.version) ? lu.error : ""),
         mode: st ? st.mode || "auto" : "",
         pendingApply: !!(st && st.pendingApply),
@@ -1824,7 +1833,7 @@
 
     changed() {
       const i = this.info();
-      const sig = JSON.stringify([i.via, i.state, i.version, Math.round(i.progress * 50), i.error, i.mode, i.pendingApply, i.checked, i.oneClick, i.waiting]);
+      const sig = JSON.stringify([i.via, i.state, i.version, Math.round(i.progress * 50), i.error, i.mode, i.pendingApply, i.checked, i.oneClick, i.waiting, i.restarting, i.restartError]);
       if (sig === this.sig) return;
       this.sig = sig;
       bus.emit("updatechange", i);
@@ -1852,10 +1861,11 @@
         try { await this.github(false); this.via = "github"; } catch (_) { /* offline – try later */ }
       }
       if (this.action === "update" && !this.here && ["ready", "error"].includes(this.info().state)) this.action = "";
+      if (this.restarting) this.stillHere();
       this.changed();
       const hidden = document.hidden;
       // At login Spotify is often faster than the helper, so look for it again soon.
-      this.schedule(busy || this.action ? 1500 : !BRIDGE ? 15 * 60e3 : this.via !== "bridge" && this.misses < 4 ? 10e3 : hidden ? 300e3 : 60e3);
+      this.schedule(busy || this.action || this.restarting ? 1500 : !BRIDGE ? 15 * 60e3 : this.via !== "bridge" && this.misses < 4 ? 10e3 : hidden ? 300e3 : 60e3);
     },
 
     async check() {
@@ -1900,10 +1910,24 @@
     },
 
     async restart() {
-      this.action = "restart"; this.changed();
-      try { await this.bridge("/v1/restart", true); toast("Spotify restarts in a moment …"); }
-      catch (_) { this.action = ""; this.changed(); location.reload(); }
+      if (this.restarting) return;
+      this.restarting = Date.now(); this.restartError = "";
+      this.changed();
+      try { await this.bridge("/v1/restart", true); toast("Spotify restarts in a moment …"); this.schedule(1500); }
+      catch (_) { this.restarting = 0; this.changed(); location.reload(); }
     },
+    // A restart closes this page. While it's still here, either the helper is
+    // at work, or something went wrong. Helpers before 1.13.1 don't say so.
+    stillHere() {
+      const st = this.via === "bridge" ? this.st : null;
+      if (st && st.restart === "running") { this.restarting = Date.now(); return; }
+      const why = st && st.restart === "error" ? st.restartError : "";
+      if (!why && Date.now() - this.restarting < 30e3) return;
+      this.restarting = 0;
+      this.restartError = why || "Spotify is still open. Quit it yourself, wait half a minute, then open it again.";
+      warn("restart", new Error(why || "nothing happened"));
+    },
+    dismissRestart() { this.restartError = ""; this.changed(); },
 
     start() {
       // After an update: say what's new, once.
@@ -1980,6 +2004,18 @@
     },
 
     render(i) {
+      if (i.restartError) {
+        this.show({
+          key: "error:restart", tone: "bad", icon: ICONS.info, eyebrow: "Restart failed", title: "Spotify didn't restart",
+          text: restartTrouble(i.restartError),
+          actions: [
+            { label: "Try again", primary: true, run: () => Updates.restart() },
+            { label: "Close", run: () => { Updates.dismissRestart(); this.hide(); } },
+          ],
+          onClose: () => { Updates.dismissRestart(); this.hide(); },
+        });
+        return;
+      }
       if (this.wn && !["available", "downloading", "installing", "ready", "error"].includes(i.state)) return; // keep "what's new" up
       const v = i.version ? "v" + i.version : "";
       const notesBtn = i.url ? { label: "What's new", link: true, run: () => openExternal(i.url) } : null;
@@ -2013,10 +2049,11 @@
           const restart = i.pendingApply;
           this.show({
             key: "ready", tone: "ok", icon: ICONS.rocket, eyebrow: "Update installed", title: "Moggtify " + v + " is ready",
-            text: restart ? "Restart Spotify once to switch it on. It's back in a few seconds." : "Reload Spotify to switch to it. Your music keeps playing.",
+            text: i.restarting ? "Spotify closes and opens again on its own. This can take a minute."
+              : restart ? "Restart Spotify once to switch it on. It's back in a few seconds." : "Reload Spotify to switch to it. Your music keeps playing.",
             bullets: noteLines(i.notes, 3),
             actions: [
-              Updates.action === "restart"
+              i.restarting
                 ? { label: "Restarting …", primary: true, run: () => {} }
                 : { label: restart ? "Restart Spotify" : "Reload now", primary: true, run: () => (restart ? Updates.restart() : location.reload()) },
               { label: "Later", run: () => this.hide() },
@@ -2089,7 +2126,12 @@
       box.textContent = "";
       // Status card
       let title = "You're up to date", text = "Moggtify " + VERSION + " is the newest version.", tone = "ok", act = null;
-      if (i.state === "ready") { title = "Moggtify " + i.version + " is installed"; text = i.pendingApply ? "Restart Spotify once to switch it on." : "Reload Spotify to switch to it."; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => (i.pendingApply ? Updates.restart() : location.reload()) }, i.pendingApply ? "Restart Spotify" : "Reload now"); }
+      if (i.state === "ready") {
+        title = "Moggtify " + i.version + " is installed";
+        text = i.restarting ? "Spotify closes and opens again on its own. This can take a minute." : i.pendingApply ? "Restart Spotify once to switch it on." : "Reload Spotify to switch to it.";
+        act = el("button", { type: "button", class: "mogg-btn primary", disabled: i.restarting, onclick: () => (i.pendingApply ? Updates.restart() : location.reload()) }, i.restarting ? "Restarting …" : i.pendingApply ? "Restart Spotify" : "Reload now");
+        if (i.restartError) { title = "Spotify didn't restart"; text = restartTrouble(i.restartError); tone = "bad"; }
+      }
       else if (i.state === "downloading" || i.state === "installing") { title = (i.state === "downloading" ? "Downloading " : "Installing ") + "Moggtify " + i.version; text = i.state === "downloading" ? Math.round(i.progress * 100) + "%" : "Almost done …"; tone = "busy"; }
       else if (i.available) { title = "Moggtify " + i.version + " is available"; text = i.oneClick ? "Install it now – nothing else changes." : "Download it and run it once."; tone = "new"; act = el("button", { type: "button", class: "mogg-btn primary", onclick: () => Updates.update() }, i.oneClick ? "Update now" : "Download", el("span", { class: "i", html: ICONS.update })); }
       else if (i.state === "error" && i.error) { title = "The last update didn't work"; text = i.error; tone = "bad"; }

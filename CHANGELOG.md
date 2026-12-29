@@ -2,6 +2,12 @@
 
 The release workflow puts the section of the tagged version at the top of the GitHub release notes, and Moggtify shows those notes in Spotify's "What's new".
 
+## 1.13.1
+
+- Fixed: after an update, **Restart Spotify** could do nothing and stay on "Restarting …" forever. Spotify now restarts with the new version, even if Spicetify doesn't work on your PC at the moment. If Spicetify is missing or broken, Moggtify sets it up again first.
+- If Spotify can't restart, the notification says why and what to do.
+- Updates arrive faster: Moggtify looks for them every 30 minutes instead of every 6 hours, and **Check now** installs a new version right away if updates are set to automatic.
+
 ## 1.13.0
 
 - Listen together: a **song quiz**. Everyone hears the same seconds of a song and picks its title from four. The faster you're right, the more points you get. Your friends need this version to play along.

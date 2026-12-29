@@ -134,7 +134,7 @@
   if (linked) window.addEventListener("load", () => show(S.Platform.History.location.pathname));
 
   // ?upd=<scenario> fakes the background helper (bridge) or, with a "gh-"
-  // prefix, GitHub only: available | downloading | ready | restart | error |
+  // prefix, GitHub only: available | downloading | ready | restart | restart-fails | error |
   // whatsnew | uptodate. With gh-available the update really loads into the
   // page: dist/moggtify-runtime.js (go run . --dump-update) as the next version,
   // which runs after a reload. gh-error damages it on the way. &helper=20 lets
@@ -162,7 +162,7 @@
     const rel = { get version() { return ver(); }, get tag() { return "v" + ver(); }, notes, get url() { return "https://github.com/caedesdev/moggtify/releases/tag/v" + ver(); } };
     let installed = false;
     const st = { state: "available", get current() { return installed ? ver() : now; }, latest: rel, progress: 0, mode: q.get("mode") || "notify", pendingApply: false, checked: Date.now() - 12 * 60000 };
-    if (scenario === "ready" || scenario === "restart") { installed = true; st.state = "uptodate"; st.pendingApply = scenario === "restart"; }
+    if (["ready", "restart", "restart-fails"].includes(scenario)) { installed = true; st.state = "uptodate"; st.pendingApply = scenario !== "ready"; }
     if (scenario === "downloading") { st.state = "downloading"; st.progress = 0.42; }
     if (scenario === "uptodate" || scenario === "whatsnew") st.state = "uptodate";
     if (scenario === "error") { st.state = "error"; st.error = "the download doesn't match the release's checksum, so it was thrown away – try again"; }
@@ -189,6 +189,13 @@
             st.progress = Math.min(1, st.progress + 0.12);
             if (st.progress >= 1) { clearInterval(t); st.state = "installing"; setTimeout(() => { installed = true; st.state = "uptodate"; }, 2500); }
           }, 400);
+        }
+        if (path === "/v1/restart") {
+          st.restart = "running";
+          setTimeout(() => {
+            if (scenario === "restart-fails") { st.restart = "error"; st.restartError = "Spicetify stopped without details (spicetify config, exit status 1). Try Repair, or restart your PC and try again."; }
+            else location.reload(); // as close to a restart as it gets
+          }, 4000);
         }
         if (path === "/v1/mode") st.mode = JSON.parse(opts.body).mode;
         if (path === "/v1/config") { console.log("[mock] config", opts.body); return json({ ok: true, status: st, changed: true }); }

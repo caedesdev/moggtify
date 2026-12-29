@@ -105,7 +105,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !post {
 			break
 		}
-		go b.up.check(false)
+		go b.up.check(true)               // "Check now": with automatic updates, a new version installs right away
 		time.Sleep(50 * time.Millisecond) // let the state say "checking"
 		b.reply(w, nil)
 	case "/v1/update":
@@ -209,11 +209,12 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !post {
 			break
 		}
-		// Answer first: the restart closes the page that asked.
-		b.reply(w, nil)
-		if b.restart != nil {
-			go func() { time.Sleep(300 * time.Millisecond); _ = b.restart() }()
+		// Answer first: the restart closes the page that asked. If it fails,
+		// the page is still there and finds out why in the status.
+		if b.restart != nil && b.up.startRestart() {
+			go func() { time.Sleep(300 * time.Millisecond); b.up.endRestart(b.restart()) }()
 		}
+		b.reply(w, nil)
 	default:
 		http.NotFound(w, r)
 		return

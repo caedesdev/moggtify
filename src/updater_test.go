@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // pointAt redirects the release URLs to a local test server.
@@ -242,5 +244,87 @@ func TestSwapPageAppSource(t *testing.T) {
 	}
 	if _, ok := swapPageAppSource([]byte("something else"), []byte("x")); ok {
 		t.Error("an unknown file must not be touched")
+	}
+}
+
+// "Restart Spotify": the page hears why it failed, and a second click doesn't
+// cause a second restart.
+func TestBridgeRestart(t *testing.T) {
+	fakeEnv(t)
+	calls, result := make(chan struct{}, 10), make(chan error)
+	b := &bridge{token: "secret", up: newUpdater(nil), restart: func() error { calls <- struct{}{}; return <-result }}
+	do := func(method, path string) UpdateStatus {
+		req := httptest.NewRequest(method, "http://127.0.0.1:47861"+path, nil)
+		req.Header.Set(bridgeHeader, "secret")
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		var out struct {
+			Status UpdateStatus `json:"status"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Status
+	}
+	settled := func() UpdateStatus {
+		for range 200 {
+			if st := do("GET", "/v1/status"); st.Restart != "running" {
+				return st
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("still restarting")
+		return UpdateStatus{}
+	}
+
+	for range 2 {
+		if st := do("POST", "/v1/restart"); st.Restart != "running" {
+			t.Errorf("after a click: %q, want running", st.Restart)
+		}
+	}
+	result <- errors.New("no engine")
+	if st := settled(); st.Restart != "error" || st.RestartError != "no engine" {
+		t.Errorf("after a failure: %q, %q", st.Restart, st.RestartError)
+	}
+	if len(calls) != 1 {
+		t.Errorf("two clicks restarted %d times", len(calls))
+	}
+	do("POST", "/v1/restart")
+	result <- nil
+	if st := settled(); st.Restart != "" || st.RestartError != "" {
+		t.Errorf("after a success: %q, %q", st.Restart, st.RestartError)
+	}
+}
+
+// The engine doesn't work and can't be set up: the update still gets into
+// Spotify, closed or not, and the full apply stays on the list.
+func TestUpdateWithoutEngine(t *testing.T) {
+	fakeEnv(t)
+	t.Setenv("PATH", "")
+	if err := os.MkdirAll(filepath.Join(xpuiDir(), "extensions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(xpuiDir(), "extensions", extrasFile)
+	for p, s := range map[string]string{filepath.Join(xpuiDir(), "index.html"): "spicetify", live: "old"} {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := defaultConfig()
+	cfg.Patched = true
+	if err := saveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func() error{"update": func() error { return applyRuntime(loadConfig()) }, "restart": restartWithApply} {
+		_ = os.WriteFile(live, []byte("old"), 0o644)
+		if err := run(); err == nil {
+			t.Errorf("%s: no engine must be an error", name)
+		}
+		if got, _ := os.ReadFile(live); !strings.Contains(string(got), `"version":"`+AppVersion+`"`) {
+			t.Errorf("%s: Spotify still has the old version", name)
+		}
+		if !loadConfig().PendingApply {
+			t.Errorf("%s: the full apply is still to be done", name)
+		}
 	}
 }

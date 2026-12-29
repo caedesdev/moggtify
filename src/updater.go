@@ -327,19 +327,26 @@ func applyUpdate() error {
 	if err := installApp(InstallOptions{Desktop: exists(desktopShortcut()), AutoReapply: cfg.AutoReapply}); err != nil {
 		return err
 	}
-	if !cfg.Patched || spiceExe() == "" {
+	if !cfg.Patched {
 		return saveConfig(cfg)
 	}
+	return applyRuntime(cfg)
+}
+
+// applyRuntime is the part of applyUpdate that Spotify notices.
+func applyRuntime(cfg Config) error {
 	if err := writeRuntimeFiles(cfg); err != nil {
 		return err
 	}
+	// Even with Spotify closed: when the full apply fails, Spotify opens with
+	// the new version all the same.
+	hot := hotSwapRuntime() && hotSwapPageApp()
 	if len(spotifyPIDs()) == 0 {
 		err := syncAndPatch(cfg, false)
 		cfg.PendingApply = err != nil
 		_ = saveConfig(cfg)
 		return err
 	}
-	hot := hotSwapRuntime() && hotSwapPageApp()
 	cfg.PendingApply = !hot || !engineInSync(cfg)
 	return saveConfig(cfg)
 }
@@ -437,6 +444,8 @@ type UpdateStatus struct {
 	Mode         string        `json:"mode"`
 	PendingApply bool          `json:"pendingApply"`
 	LastUpdate   *UpdateRecord `json:"lastUpdate,omitempty"`
+	Restart      string        `json:"restart,omitempty"`      // the last "Restart Spotify": running | error
+	RestartError string        `json:"restartError,omitempty"` // … and why it failed
 }
 
 type updater struct {
@@ -478,6 +487,28 @@ func (u *updater) claim(state string) bool {
 }
 
 func (u *updater) release() { u.mu.Lock(); u.busy = false; u.mu.Unlock() }
+
+// startRestart notes that Spotify is about to restart. It returns false when
+// a restart is on its way already, so a second click doesn't cause another.
+func (u *updater) startRestart() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.st.Restart == "running" {
+		return false
+	}
+	u.st.Restart, u.st.RestartError = "running", ""
+	return true
+}
+
+// endRestart keeps what came of it for the page that asked.
+func (u *updater) endRestart(err error) {
+	u.set(func(s *UpdateStatus) {
+		s.Restart, s.RestartError = "", ""
+		if err != nil {
+			s.Restart, s.RestartError = "error", err.Error()
+		}
+	})
+}
 
 // check looks for a new release. With auto set (the timer) it installs it
 // right away when the user chose automatic updates.

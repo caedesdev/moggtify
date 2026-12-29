@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -10,7 +12,7 @@ import (
 //
 //   - re-applies everything when a Spotify update replaced the modded client,
 //     without cutting off the music (reapply.go),
-//   - looks for new Moggtify releases (shortly after login, then every 6 h)
+//   - looks for new Moggtify releases (shortly after login, then every 30 min)
 //     and installs them when updates are set to automatic,
 //   - finishes an update that needed a full apply once Spotify is closed,
 //   - answers Moggtify inside Spotify through the local bridge.
@@ -20,7 +22,7 @@ import (
 
 const (
 	firstUpdateCheck = 45 * time.Second
-	updateInterval   = 6 * time.Hour
+	updateInterval   = 30 * time.Minute
 	checkInterval    = 30 * time.Second
 	glanceInterval   = 5 * time.Second // for a Spotify update, best noticed right when it opens
 )
@@ -142,17 +144,49 @@ func reapply() error {
 	})
 }
 
+var errSpotifyStaysOpen = errors.New("Spotify didn't close. Quit it yourself, then open it again.")
+
 // restartWithApply is the bridge's "Restart Spotify": a full apply, then
-// Spotify starts again.
+// Spotify starts again. The new version goes into the client before that. So
+// if the full apply fails, Spotify still restarts and runs it; the rest stays
+// pending until Spotify is closed (runBackgroundWatcher).
 func restartWithApply() error {
 	return withEngineLock(2*time.Minute, func() error {
 		cfg := loadConfig()
-		if err := syncAndPatch(cfg, true); err != nil {
-			return err
+		open := spotifyPIDs()
+		swapped := writeRuntimeFiles(cfg) == nil && hotSwapRuntime()
+		if swapped {
+			_ = hotSwapPageApp()
 		}
-		cfg.PendingApply = false
-		return saveConfig(cfg)
+		err := writeEngineConfig(cfg)
+		if err != nil {
+			// The engine is gone or doesn't run (virus scanners like to take
+			// it away): set it up again, like Repair does.
+			err = prepareSetup(&cfg, nil)
+		}
+		if err == nil {
+			err = patch(nil, true)
+		}
+		if err != nil && swapped && anyRunning(open) {
+			closeSpotify()
+			_ = startSpotify()
+		}
+		cfg = loadConfig() // that took a while
+		cfg.PendingApply = err != nil
+		if serr := saveConfig(cfg); err == nil {
+			err = serr
+		}
+		if err == nil && anyRunning(open) {
+			err = errSpotifyStaysOpen
+		}
+		return err
 	})
+}
+
+// anyRunning reports whether one of these Spotify processes is still there.
+func anyRunning(pids []int) bool {
+	now := spotifyPIDs()
+	return slices.ContainsFunc(pids, func(pid int) bool { return slices.Contains(now, pid) })
 }
 
 var watcherStopRequested atomic.Bool

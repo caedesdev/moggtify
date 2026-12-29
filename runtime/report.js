@@ -193,6 +193,7 @@
       ["Marketplace", [market("extensions"), market("themes")].filter(Boolean).join(", ")],
       ["Helper", !WEB && (upd.via === "bridge" ? "runs, updates " + (upd.mode || "?") : upd.via ? "doesn't answer" : "no answer yet")],
       ["Last update", clean(upd.error || "")],
+      ["Last restart", clean(upd.lastRestart || "")],
       ["Together", lobby()],
       ["Now", playing()],
     ];
